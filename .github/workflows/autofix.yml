@@ -1,4 +1,3 @@
-
 name: Auto-reparacion Gemini
 
 on:
@@ -113,7 +112,22 @@ jobs:
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git checkout -b "$RAMA"
           git add bot.py reel_publisher.py servicios_extra.py pruebas_basicas.py
+          RESUMEN_DIFF=$(git diff --cached --stat)
           git commit -m "fix(auto): $DIAG"
           git push origin "$RAMA"
-          PR_URL=$(gh pr create --base main --head "$RAMA" --title "Auto-reparación Gemini: $DIAG" --body "Parche generado automáticamente tras fallo en Actions y validado con pruebas_basicas.py.")
-          DIAG="$DIAG" PR_URL="$PR_URL" python -c "import os; from servicios_extra import notificar_admin; notificar_admin('🛠️ <b>Auto-reparación lista para aprobar</b>\nDiagnóstico: ' + os.environ['DIAG'] + '\nPR: ' + os.environ['PR_URL'])"
+          PR_URL=$(gh pr create --base main --head "$RAMA" --title "Auto-reparación Gemini: $DIAG" --body "Parche generado automáticamente tras fallo en Actions y validado con pruebas_basicas.py.\n\nArchivos modificados:\n\`\`\`\n$RESUMEN_DIFF\n\`\`\`")
+          DIAG="$DIAG" PR_URL="$PR_URL" RESUMEN_DIFF="$RESUMEN_DIFF" python - << 'PY'
+          import html, os
+          from servicios_extra import notificar_admin
+
+          diag = html.escape(os.environ.get("DIAG", ""))
+          diff = html.escape(os.environ.get("RESUMEN_DIFF", ""))
+          pr_url = os.environ.get("PR_URL", "")
+          mensaje = (
+              "🛠️ <b>Auto-reparación lista para aprobar</b>\n"
+              f"<b>Diagnóstico:</b> {diag}\n\n"
+              f"<b>Cambios:</b>\n<pre>{diff}</pre>\n"
+              f"<b>Revisar PR:</b> {pr_url}"
+          )
+          notificar_admin(mensaje)
+          PY
