@@ -34,6 +34,7 @@ COLUMNAS_LOG_REELS = [
 ]
 ARCHIVO_COMENTARIOS_RESPONDIDOS = "comentarios_respondidos.txt"
 MAX_RESPUESTAS_COMENTARIOS_POR_EJECUCION = 5
+
 GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
 MODELOS_PREFERIDOS = [
     os.getenv("GEMINI_MODEL", "").strip(),
@@ -1292,7 +1293,10 @@ def _enviar_dm_privado_por_comentario(ig_user_id: str, comment_id: str, access_t
             print(f"[REEL] DM enviado por Private Reply al comentario {comment_id}.")
             return True
         err = data.get("error", {}) if isinstance(data, dict) else {}
-        print(f"[REEL] Aviso enviando DM privado: code={err.get('code')} msg={err.get('message', '')}")
+        print(
+            f"[REEL] Aviso enviando DM privado a {comment_id}: "
+            f"HTTP={res.status_code} code={err.get('code')} subcode={err.get('error_subcode')} msg={err.get('message', '')}"
+        )
     except Exception as e:
         print(f"[REEL] Aviso excepción enviando DM privado: {type(e).__name__}")
     return False
@@ -1434,7 +1438,10 @@ def _publicar_respuesta_comentario(comment_id: str, mensaje: str, access_token: 
         if isinstance(data_rep, dict) and data_rep.get("id"):
             return True
         err = data_rep.get("error", {}) if isinstance(data_rep, dict) else {}
-        print(f"[REEL] Aviso respondiendo comentario {comment_id}: code={err.get('code')} msg={err.get('message', '')}")
+        print(
+            f"[REEL] Aviso respondiendo comentario {comment_id}: "
+            f"HTTP={res_rep.status_code} code={err.get('code')} msg={err.get('message', '')}"
+        )
     except Exception as e:
         print(f"[REEL] Aviso excepción respondiendo comentario {comment_id}: {type(e).__name__}")
     return False
@@ -1474,10 +1481,14 @@ def responder_comentarios_pendientes(ultimos_reels: int = 25) -> int:
                 timeout=15,
             )
             if not res.ok:
+                print(f"[REEL] Aviso leyendo comentarios de media {media_id}: HTTP={res.status_code}")
                 continue
             comentarios = (res.json().get("data") or [])
         except Exception:
             continue
+
+        if comentarios:
+            print(f"[REEL] Media {media_id}: {len(comentarios)} comentario(s) visibles en API.")
 
         for com in comentarios:
             if enviadas >= MAX_RESPUESTAS_COMENTARIOS_POR_EJECUCION:
@@ -1508,7 +1519,7 @@ def responder_comentarios_pendientes(ultimos_reels: int = 25) -> int:
                 continue
 
             if _comentario_pide_dm(texto):
-                print(f"[REEL] Detectado comentario {cid} pidiendo DM.")
+                print(f"[REEL] Detectado comentario {cid} (@{username}) pidiendo DM.")
                 dm_ok = _enviar_dm_privado_por_comentario(ig_user_id, cid, access_token, fila)
                 aviso_publico = (
                     "¡Listo! Te envié el enlace directo del producto por mensaje privado."
@@ -1516,24 +1527,28 @@ def responder_comentarios_pendientes(ultimos_reels: int = 25) -> int:
                     else "Revisa nuestro perfil para entrar al canal con todos los enlaces directos."
                 )
                 rep_ok = _publicar_respuesta_comentario(cid, aviso_publico, access_token)
-                _guardar_comentario_respondido(cid)
-                respondidos.add(cid)
                 if dm_ok or rep_ok:
+                    _guardar_comentario_respondido(cid)
+                    respondidos.add(cid)
                     enviadas += 1
                     print(f"[REEL] Flujo DM ejecutado para comentario {cid} (dm={dm_ok}, reply={rep_ok}).")
                     time.sleep(2)
+                else:
+                    print(f"[REEL] Fallaron DM y respuesta pública en {cid}; se reintentará luego.")
                 continue
 
             if not api_key:
                 continue
 
             respuesta = _generar_respuesta_comentario_ia(texto, fila, api_key)
-            _guardar_comentario_respondido(cid)
-            respondidos.add(cid)
             if not respuesta:
+                _guardar_comentario_respondido(cid)
+                respondidos.add(cid)
                 continue
 
             if _publicar_respuesta_comentario(cid, respuesta, access_token):
+                _guardar_comentario_respondido(cid)
+                respondidos.add(cid)
                 enviadas += 1
                 print(f"[REEL] Respuesta IA publicada a comentario {cid}.")
                 time.sleep(2)
