@@ -4,6 +4,7 @@ import sys
 
 import bot
 import reel_publisher as rp
+import servicios_extra as se
 
 fallos = []
 
@@ -105,9 +106,19 @@ revisar(rp._comentario_pide_dm("DM"), "debe detectar palabra clave DM")
 revisar(rp._comentario_pide_dm("link por favor"), "debe detectar palabra clave link")
 revisar(not rp._comentario_pide_dm("Qué buena oferta"), "un comentario general no debe disparar DM automático sin pedir enlace")
 
-dm_msg = rp.armar_mensaje_dm_producto(oferta)
+dm_msg = rp.armar_mensaje_dm_producto(oferta, consultar_api=False)
 revisar("https://www.mercadolibre.com.mx/" in dm_msg, "el DM debe incluir la URL directa del producto")
 revisar("matt_word=charlysource" in dm_msg and "matt_tool=29165755" in dm_msg, "el DM debe conservar los parámetros de afiliado")
+revisar("t.me" not in dm_msg, "el DM del producto nunca debe mandar a Telegram")
+
+dm_desde_mlm = rp.armar_mensaje_dm_producto(
+    {"titulo": "Control Gamer", "precio": "$299", "mlm_id": "MLM36312589", "url": ""},
+    consultar_api=False,
+)
+revisar(
+    "mercadolibre.com.mx/MLM-36312589" in dm_desde_mlm and "matt_word=charlysource" in dm_desde_mlm,
+    "si la fila antigua no tiene url pero sí mlm_id, debe reconstruir el link afiliado de Mercado Libre",
+)
 
 revisar(not rp._comentario_es_seguro_para_analizar("Visita https://spam.com gratis", "usuario1"), "debe filtrar comentarios con enlaces")
 revisar(not rp._comentario_es_seguro_para_analizar("Hola", "radardescuentos247"), "debe ignorar comentarios de la propia cuenta")
@@ -122,6 +133,12 @@ revisar(
 
 revisar(rp._validar_respuesta_comentario("Comenta DM y te lo mando por mensaje privado.") != "", "debe aceptar respuesta sin enlaces externos")
 revisar(rp._validar_respuesta_comentario("Visita https://otro-sitio.com") == "", "debe rechazar URLs en respuestas públicas")
+
+g_falso = se._parsear_respuesta_grounding(
+    '```json\n{"es_oferta_real": false, "precio_referencia_web": 350, "tienda_comparada": "Amazon MX", "motivo": "Más barato en Amazon"}\n```'
+)
+revisar(g_falso["es_oferta_real"] is False and g_falso["tienda"] == "Amazon MX", "grounding debe detectar precio inflado")
+revisar(bot._porcentaje_descuento_num({"precio": "$300", "precio_anterior": "$1,000"}) == 70, "cálculo de porcentaje real")
 
 if fallos:
     print(f"\n{len(fallos)} prueba(s) fallaron.")
