@@ -1,3 +1,5 @@
 requests
 edge-tts
 Pillow
+gspread
+google-auth
