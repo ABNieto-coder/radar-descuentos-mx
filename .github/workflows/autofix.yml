@@ -1,1 +1,119 @@
 
+name: Auto-reparacion Gemini
+
+on:
+  workflow_run:
+    workflows: ["Radar de Descuentos MX", "Comentarios y DM Instagram"]
+    types:
+      - completed
+
+permissions:
+  contents: write
+  pull-requests: write
+  actions: read
+
+jobs:
+  diagnosticar-y-reparar:
+    if: ${{ github.event.workflow_run.conclusion == 'failure' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repositorio
+        uses: actions/checkout@v4
+
+      - name: Configurar Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Instalar dependencias
+        run: |
+          pip install -r requirements.txt
+
+      - name: Descargar log del fallo y pedir parche a Gemini
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+          TELEGRAM_ADMIN_CHAT_ID: ${{ secrets.TELEGRAM_ADMIN_CHAT_ID }}
+        run: |
+          gh run view "$RUN_ID" --log-failed > fallo.log || true
+          python - << 'PY'
+          import json, os, re, requests
+
+          log_txt = ""
+          if os.path.exists("fallo.log"):
+              with open("fallo.log", "r", encoding="utf-8", errors="ignore") as f:
+                  log_txt = f.read()[-6000:]
+
+          archivos = {}
+          for nombre in ("bot.py", "reel_publisher.py", "servicios_extra.py", "pruebas_basicas.py"):
+              if os.path.exists(nombre):
+                  with open(nombre, "r", encoding="utf-8") as f:
+                      archivos[nombre] = f.read()
+
+          prompt = (
+              "Eres ingeniero de mantenimiento en Python para el bot Radar de Descuentos MX.\n"
+              "El workflow de GitHub Actions falló con este log:\n"
+              f"--- LOG ---\n{log_txt}\n--- FIN LOG ---\n\n"
+              "Archivos actuales:\n"
+              + "\n".join(f"=== {k} ===\n{v}" for k, v in archivos.items())
+              + "\n\nSi el error se debe a un bug en el código (y NO a un secreto vencido o caída temporal externa), "
+              "responde ÚNICAMENTE con un JSON válido:\n"
+              '{"reparable": true, "diagnostico": "explicación corta", "archivos": {"nombre_archivo.py": "contenido completo corregido"}}\n'
+              'Si es un problema de credenciales o externo, responde: {"reparable": false, "diagnostico": "explicación corta", "archivos": {}}'
+          )
+
+          res = requests.post(
+              "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent",
+              headers={"x-goog-api-key": os.environ["GEMINI_API_KEY"], "Content-Type": "application/json"},
+              json={
+                  "contents": [{"parts": [{"text": prompt}]}],
+                  "generationConfig": {"temperature": 0.1, "responseMimeType": "application/json"},
+              },
+              timeout=40,
+          )
+          data = res.json()
+          texto = data["candidates"][0]["content"]["parts"][0]["text"]
+          parche = json.loads(re.sub(r"^```(?:json)?|```$", "", texto.strip(), flags=re.MULTILINE).strip())
+
+          with open("diagnostico.txt", "w", encoding="utf-8") as f:
+              f.write(parche.get("diagnostico", "Sin diagnóstico"))
+
+          if parche.get("reparable") and isinstance(parche.get("archivos"), dict):
+              for ruta, contenido in parche["archivos"].items():
+                  if ruta in archivos and isinstance(contenido, str) and len(contenido) > 100:
+                      with open(ruta, "w", encoding="utf-8") as f:
+                          f.write(contenido)
+          PY
+
+      - name: Validar parche con pruebas locales
+        id: validar
+        run: |
+          if git diff --quiet; then
+            echo "hay_cambios=false" >> $GITHUB_OUTPUT
+            exit 0
+          fi
+          python -m py_compile bot.py reel_publisher.py servicios_extra.py
+          python pruebas_basicas.py
+          echo "hay_cambios=true" >> $GITHUB_OUTPUT
+
+      - name: Crear Pull Request con reparación
+        if: steps.validar.outputs.hay_cambios == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+          TELEGRAM_ADMIN_CHAT_ID: ${{ secrets.TELEGRAM_ADMIN_CHAT_ID }}
+        run: |
+          RAMA="fix/gemini-$(date +%Y%m%d-%H%M%S)"
+          DIAG=$(cat diagnostico.txt)
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git checkout -b "$RAMA"
+          git add bot.py reel_publisher.py servicios_extra.py pruebas_basicas.py
+          git commit -m "fix(auto): $DIAG"
+          git push origin "$RAMA"
+          PR_URL=$(gh pr create --base main --head "$RAMA" --title "Auto-reparación Gemini: $DIAG" --body "Parche generado automáticamente tras fallo en Actions y validado con pruebas_basicas.py.")
+          DIAG="$DIAG" PR_URL="$PR_URL" python -c "import os; from servicios_extra import notificar_admin; notificar_admin('🛠️ <b>Auto-reparación lista para aprobar</b>\nDiagnóstico: ' + os.environ['DIAG'] + '\nPR: ' + os.environ['PR_URL'])"
