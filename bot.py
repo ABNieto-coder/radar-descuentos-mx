@@ -16,6 +16,12 @@ from reel_publisher import (
     contar_reels_por_nicho,
     responder_comentarios_pendientes,
 )
+from servicios_extra import (
+    notificar_admin,
+    evaluar_historial_precio_ml,
+    registrar_publicacion_sheet,
+    validar_oferta_con_grounding,
+)
 
 TOKEN = os.environ.get("TELEGRAM_TOKEN", "").strip()
 CANAL = "@RadarDescuentosMX247"
@@ -27,6 +33,7 @@ MAX_LINEAS_HISTORIAL = 2000
 MAX_POSTS_POR_EJECUCION = 5
 MAX_LISTADOS_POR_EJECUCION = 1
 MAX_POSTS_IG_POR_EJECUCION = 2
+MAX_VALIDACIONES_GROUNDING = 2
 MAX_CANDIDATAS = 30
 PRESUPUESTO_BUSQUEDA_SEG = 240
 NICHOS_EXPERIMENTO = ("tecnologia", "cuidado_personal")
@@ -261,7 +268,7 @@ def blindar_link_afiliado(url_destino):
         return urlunparse((
             "https",
             host,
-            quote(partes.path or "/", safe="/-_~%"),
+            quote(partes.path or "/", safe="/-_.~%"),
             "",
             urlencode(params_limpios, doseq=True),
             ""
@@ -900,6 +907,14 @@ def buscar_ofertas_filtradas(publicados=None):
 
     resumen_stats = ", ".join(f"{k}={v}" for k, v in sorted(stats.items()))
     print(f"Resumen RSS: {resumen_stats or 'sin elementos'}")
+
+    if stats.get("ml_detectadas", 0) >= 5 and len(ofertas) == 0:
+        notificar_admin(
+            "⚠️ <b>Alerta Radar MX</b>\n"
+            f"Se detectaron {stats['ml_detectadas']} menciones de Mercado Libre en RSS, "
+            "pero 0 enlaces resolvieron. Posible bloqueo HTTP o cambio de redirección."
+        )
+
     ofertas.sort(key=lambda x: (x["tier"], 0 if x["descuento"] else 1))
     return ofertas
 
@@ -1038,6 +1053,17 @@ def elegir_para_reel(publicadas, maximo):
     return elegidas
 
 
+def _porcentaje_descuento_num(oferta: dict) -> int:
+    m = re.search(r"(\d{1,2})\s*%", oferta.get("descuento") or "")
+    if m:
+        return int(m.group(1))
+    p_act = _a_pesos(oferta.get("precio"))
+    p_ant = _a_pesos(oferta.get("precio_anterior"))
+    if p_ant > p_act > 0:
+        return round((1 - (p_act / p_ant)) * 100)
+    return 0
+
+
 def main(solo_comentarios: bool = False):
     if solo_comentarios:
         respuestas_ig = responder_comentarios_pendientes()
@@ -1049,6 +1075,8 @@ def main(solo_comentarios: bool = False):
 
     nuevas = []
     listados = 0
+    groundings_usados = 0
+
     for oferta in ofertas:
         if len(nuevas) >= MAX_POSTS_POR_EJECUCION:
             break
@@ -1072,6 +1100,24 @@ def main(solo_comentarios: bool = False):
             publicados.add(guid)
             continue
 
+        precio_num = _a_pesos(oferta.get("precio"))
+        if oferta["tier"] == 1 and mlm_id and precio_num > 0:
+            hist = evaluar_historial_precio_ml(mlm_id, oferta.get("titulo") or "", precio_num)
+            if not hist["es_minimo_reciente"]:
+                print(f"Descartada por historial Sheets: {hist['motivo']} -> {oferta['titulo']}")
+                guardar_publicado(guid)
+                publicados.add(guid)
+                continue
+
+        if oferta["tier"] == 1 and precio_num > 0 and groundings_usados < MAX_VALIDACIONES_GROUNDING:
+            groundings_usados += 1
+            verif = validar_oferta_con_grounding(oferta.get("titulo") or "", precio_num)
+            if not verif.get("es_oferta_real", True):
+                print(f"Descartada por Grounding Web ({verif.get('motivo')}): {oferta['titulo']}")
+                guardar_publicado(guid)
+                publicados.add(guid)
+                continue
+
         oferta["nicho"] = detectar_nicho_oferta(oferta.get("titulo") or "", oferta.get("url") or "")
         nuevas.append(oferta)
         if oferta["tier"] == 2:
@@ -1086,6 +1132,16 @@ def main(solo_comentarios: bool = False):
                 guardar_publicado(oferta["mlm_id"])
                 publicados.add(oferta["mlm_id"])
             publicadas_sesion.append(oferta)
+
+            pct_real = _porcentaje_descuento_num(oferta)
+            if oferta["tier"] == 1 and pct_real >= 65:
+                notificar_admin(
+                    f"🔥 <b>Ganga verificada ({pct_real}% OFF)</b>\n"
+                    f"{escapar_html(oferta['titulo'])}\n"
+                    f"Precio: <b>{escapar_html(oferta.get('precio', ''))}</b>\n"
+                    f"{oferta['url']}"
+                )
+
             print(
                 f"Publicado [Tier {oferta['tier']}/{oferta['origen']}/{oferta['nicho']}]: "
                 f"{oferta['titulo']} ({oferta.get('precio', '')}) -> {oferta['url']}"
@@ -1096,6 +1152,16 @@ def main(solo_comentarios: bool = False):
     for oferta in elegir_para_reel(publicadas_sesion, MAX_POSTS_IG_POR_EJECUCION):
         if publicar_reel_en_instagram(oferta):
             ig_enviados += 1
+            oferta["_publico_reel"] = True
+        else:
+            notificar_admin(
+                "⚠️ <b>Fallo publicando Reel en Instagram</b>\n"
+                f"Producto: {escapar_html((oferta.get('titulo') or '')[:100])}\n"
+                "Revisa IG_ACCESS_TOKEN o logs de GitHub Actions."
+            )
+
+    for oferta in publicadas_sesion:
+        registrar_publicacion_sheet(oferta, publico_reel=bool(oferta.get("_publico_reel")))
 
     respuestas_ig = responder_comentarios_pendientes()
 
