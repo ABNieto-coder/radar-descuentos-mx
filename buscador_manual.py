@@ -14,6 +14,8 @@ GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
 MODELOS_TEXTO = [
     "gemini-3.8-flash",
     "gemini-3.5-flash-lite",
+    "gemini-3-flash-preview",
+    "gemma-4-31b-it",
 ]
 
 HEADERS_RSS = {
@@ -24,6 +26,22 @@ HEADERS_RSS = {
     ),
     "Accept": "application/rss+xml, application/xml, text/xml;q=0.9, */*;q=0.8",
     "Accept-Language": "es-MX,es;q=0.9",
+}
+
+TIENDAS_MX = {
+    "mercadolibre.com.mx": "Mercado Libre",
+    "amazon.com.mx": "Amazon Mexico",
+    "liverpool.com.mx": "Liverpool",
+    "elpalaciodehierro.com": "El Palacio de Hierro",
+    "walmart.com.mx": "Walmart Mexico",
+    "costco.com.mx": "Costco Mexico",
+    "sams.com.mx": "Sams Club Mexico",
+    "apple.com": "Apple Store Mexico",
+    "macstoreonline.com.mx": "MacStore",
+    "ishopmixup.com": "iShop Mixup",
+    "cyberpuerta.mx": "Cyberpuerta",
+    "sears.com.mx": "Sears Mexico",
+    "sanborns.com.mx": "Sanborns",
 }
 
 
@@ -47,7 +65,28 @@ def _enviar_telegram_privado(mensaje_html: str) -> bool:
         )
         if res.ok:
             return True
+
         print("Error API Telegram HTTP " + str(res.status_code) + ": " + res.text[:200])
+        if res.status_code == 400 and "chat not found" in res.text.lower():
+            print(
+                "Sugerencia: abre Telegram, busca tu bot y enviale /start. "
+                "Revisando getUpdates para detectar chat_id activos..."
+            )
+            upd = requests.get(
+                "https://api.telegram.org/bot" + token + "/getUpdates",
+                timeout=15,
+            )
+            if upd.ok:
+                ids_detectados = set()
+                for item in upd.json().get("result") or []:
+                    msg = item.get("message") or item.get("edited_message") or {}
+                    cid = (msg.get("chat") or {}).get("id")
+                    if cid is not None:
+                        ids_detectados.add(str(cid))
+                if ids_detectados:
+                    print("Chat IDs recientes detectados en el bot: " + ", ".join(ids_detectados))
+                else:
+                    print("El bot aun no tiene mensajes recientes. Enviale /start primero.")
         return False
     except Exception as e:
         print("Excepcion enviando Telegram: " + type(e).__name__ + " - " + str(e)[:120])
@@ -135,43 +174,41 @@ def _monetizar_url_encontrada(url_raw: str) -> tuple:
     return limpia, ""
 
 
-def _nombre_tienda_desde_url(url_str: str) -> str:
+def _identificar_tienda_mx(url_str: str) -> str:
     try:
-        host = (urlparse(url_str).netloc or "").lower()
+        partes = urlparse(url_str)
+        host = (partes.netloc or "").lower().split(":")[0]
+        path = (partes.path or "").lower()
     except ValueError:
-        return "Tienda Mexico"
-    mapa = {
-        "mercadolibre.com.mx": "Mercado Libre",
-        "amazon.com.mx": "Amazon Mexico",
-        "liverpool.com.mx": "Liverpool",
-        "elpalaciodehierro.com": "El Palacio de Hierro",
-        "walmart.com.mx": "Walmart Mexico",
-        "costco.com.mx": "Costco Mexico",
-        "sams.com.mx": "Sams Club Mexico",
-        "apple.com": "Apple Store Mexico",
-        "macstoreonline.com.mx": "MacStore",
-        "ishopmixup.com": "iShop Mixup",
-        "cyberpuerta.mx": "Cyberpuerta",
-        "sears.com.mx": "Sears Mexico",
-        "sanborns.com.mx": "Sanborns",
-    }
-    for dominio, nombre in mapa.items():
-        if dominio in host:
+        return ""
+
+    if not host:
+        return ""
+
+    for dominio, nombre in TIENDAS_MX.items():
+        if host == dominio or host.endswith("." + dominio):
+            if dominio == "apple.com" and not path.startswith("/mx"):
+                return ""
             return nombre
-    return host.replace("www.", "")
+    return ""
 
 
 def _buscar_en_bing_rss_mx(producto: str) -> list:
     candidatos = []
-    consultas = [
-        producto + " precio MXN site:mercadolibre.com.mx",
-        producto + " precio MXN site:amazon.com.mx",
-        producto + " meses sin intereses site:liverpool.com.mx OR site:walmart.com.mx OR site:elpalaciodehierro.com",
-        producto + " precio Mexico site:costco.com.mx OR site:sams.com.mx OR site:macstoreonline.com.mx",
+    dominios_consulta = [
+        "mercadolibre.com.mx",
+        "amazon.com.mx",
+        "liverpool.com.mx",
+        "elpalaciodehierro.com",
+        "walmart.com.mx",
+        "costco.com.mx",
+        "macstoreonline.com.mx",
+        "ishopmixup.com",
     ]
     urls_vistas = set()
 
-    for q in consultas:
+    for dominio in dominios_consulta:
+        q = producto + " site:" + dominio
         try:
             res = requests.get(
                 "https://www.bing.com/search",
@@ -182,21 +219,29 @@ def _buscar_en_bing_rss_mx(producto: str) -> list:
                     "setlang": "es-MX",
                 },
                 headers=HEADERS_RSS,
-                timeout=20,
+                timeout=15,
             )
             if not res.ok:
-                print("Aviso Bing RSS HTTP " + str(res.status_code))
                 continue
 
             raiz = ET.fromstring(res.text)
-            for item in raiz.findall(".//item")[:6]:
+            agregados_tienda = 0
+            for item in raiz.findall(".//item"):
+                if agregados_tienda >= 3:
+                    break
                 titulo = (item.findtext("title") or "").strip()
                 link = (item.findtext("link") or "").strip()
                 desc = (item.findtext("description") or "").strip()
 
                 if not link.startswith("https://") or link in urls_vistas:
                     continue
+
+                tienda_valida = _identificar_tienda_mx(link)
+                if not tienda_valida:
+                    continue
+
                 urls_vistas.add(link)
+                agregados_tienda += 1
 
                 texto_completo = titulo + " " + desc
                 match_precio = re.search(
@@ -222,7 +267,7 @@ def _buscar_en_bing_rss_mx(producto: str) -> list:
 
                 candidatos.append(
                     {
-                        "tienda": _nombre_tienda_desde_url(link),
+                        "tienda": tienda_valida,
                         "titulo": titulo[:150],
                         "precio_mxn": precio_str,
                         "msi": msi_str,
@@ -231,7 +276,7 @@ def _buscar_en_bing_rss_mx(producto: str) -> list:
                     }
                 )
         except Exception as e:
-            print("Aviso consultando Bing RSS: " + type(e).__name__)
+            print("Aviso consultando " + dominio + ": " + type(e).__name__)
 
     return candidatos
 
@@ -254,13 +299,13 @@ def _filtrar_con_gemini_texto(
 
     prompt = (
         "Eres un analista de compras experto en Mexico. Te entrego resultados reales extraidos "
-        "de buscadores para tiendas de Mexico. Selecciona las mejores 3 opciones del producto solicitado.\n\n"
+        "de tiendas oficiales de Mexico. Selecciona las mejores 3 opciones del producto solicitado.\n\n"
         "Producto buscado: " + producto + "\n"
         "Preferencias del usuario: " + condiciones + "\n"
         + filtro_presupuesto
         + "\nReglas de seleccion:\n"
         "1. Descarta fundas, micas, cargadores, cables, accesorios y publicaciones claramente marcadas como 'reacondicionado', 'renewed' o 'usado' (a menos que el usuario pida reacondicionado).\n"
-        "2. Los fragmentos de busqueda son cortos y muchas veces no muestran el texto de MSI ni el precio exacto: NO descartes un enlace de tienda oficial (Apple, MacStore, Liverpool, Amazon, Mercado Libre, Palacio de Hierro, Walmart, Costco) solo porque el fragmento no mencione MSI; incluyelo e indica en 'msi' lo que diga el fragmento o 'Confirmar MSI en tienda'.\n"
+        "2. Los fragmentos de busqueda son cortos y muchas veces no muestran el texto de MSI ni el precio exacto: NO descartes un enlace de tienda oficial solo porque el fragmento no mencione MSI; incluyelo e indica en 'msi' lo que diga el fragmento o 'Confirmar MSI en tienda'.\n"
         "3. Prioriza URLs directas al producto sobre paginas genericas de categoria.\n"
         "4. Usa UNICAMENTE las URLs exactas incluidas en la lista de candidatos; nunca inventes ni alteres una URL.\n\n"
         "Candidatos encontrados:\n"
@@ -303,9 +348,9 @@ def _filtrar_con_gemini_texto(
             if res.status_code == 404:
                 errores.append(modelo + ": HTTP 404")
                 continue
-            if res.status_code == 429:
-                errores.append(modelo + ": HTTP 429 (cuota)")
-                time.sleep(3)
+            if res.status_code in (429, 503):
+                errores.append(modelo + ": HTTP " + str(res.status_code))
+                time.sleep(2)
                 continue
             if not res.ok:
                 detalle = res.text[:140].replace("\n", " ")
@@ -339,8 +384,8 @@ def _filtrar_con_gemini_texto(
         + "). Usando respaldo directo."
     )
     return {
-        "resumen": "Resultados directos encontrados en tiendas de Mexico.",
-        "opciones": candidatos[:3],
+        "resumen": "Opciones directas encontradas en tiendas de Mexico.",
+        "opciones": candidatos[:4],
     }
 
 
@@ -358,13 +403,13 @@ def main():
 
     print("Buscando en web: '" + producto + "' | Condiciones: '" + condiciones + "'")
     todos = _buscar_en_bing_rss_mx(producto)
-    print("Candidatos recolectados: " + str(len(todos)) + " en tiendas de Mexico.")
+    print("Candidatos validos recolectados: " + str(len(todos)) + " en tiendas de Mexico.")
 
     if not todos:
         mensaje_vacio = (
             "\U0001f50e <b>Busqueda Manual: "
             + html.escape(producto)
-            + "</b>\nNo se obtuvieron resultados web en este intento. Intenta con un termino mas corto."
+            + "</b>\nNo se obtuvieron resultados en tiendas de Mexico en este intento. Intenta con un termino mas corto."
         )
         print(mensaje_vacio)
         _enviar_telegram_privado(mensaje_vacio)
@@ -378,7 +423,7 @@ def main():
     opciones = resultado.get("opciones") or []
 
     if not opciones:
-        opciones = todos[:3]
+        opciones = todos[:4]
 
     lineas = [
         "\U0001f50e <b>Busqueda Manual: " + html.escape(producto) + "</b>",
