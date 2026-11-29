@@ -9,7 +9,6 @@ from urllib.parse import urlparse, parse_qs, urlencode, urlunparse
 import requests
 
 from bot import blindar_link_afiliado, es_url_producto_exacto, normalizar_url
-from servicios_extra import notificar_admin
 
 GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
 MODELOS_TEXTO = [
@@ -26,6 +25,33 @@ HEADERS_RSS = {
     "Accept": "application/rss+xml, application/xml, text/xml;q=0.9, */*;q=0.8",
     "Accept-Language": "es-MX,es;q=0.9",
 }
+
+
+def _enviar_telegram_privado(mensaje_html: str) -> bool:
+    token = os.environ.get("TELEGRAM_TOKEN", "").strip()
+    chat_id = os.environ.get("TELEGRAM_ADMIN_CHAT_ID", "").strip()
+    if not token or not chat_id:
+        print("Error Telegram: faltan TELEGRAM_TOKEN o TELEGRAM_ADMIN_CHAT_ID.")
+        return False
+
+    try:
+        res = requests.post(
+            "https://api.telegram.org/bot" + token + "/sendMessage",
+            json={
+                "chat_id": chat_id,
+                "text": mensaje_html,
+                "parse_mode": "HTML",
+                "disable_web_page_preview": False,
+            },
+            timeout=20,
+        )
+        if res.ok:
+            return True
+        print("Error API Telegram HTTP " + str(res.status_code) + ": " + res.text[:200])
+        return False
+    except Exception as e:
+        print("Excepcion enviando Telegram: " + type(e).__name__ + " - " + str(e)[:120])
+        return False
 
 
 def _blindar_link_amazon_mx(url_raw: str, tag_afiliado: str) -> str:
@@ -221,33 +247,33 @@ def _filtrar_con_gemini_texto(
         raise RuntimeError("Falta GEMINI_BUSCADOR_KEY o GEMINI_API_KEY en los secretos.")
 
     filtro_presupuesto = (
-        "Presupuesto maximo: $" + presupuesto_max + " MXN.\n"
+        "Presupuesto maximo deseado: $" + presupuesto_max + " MXN.\n"
         if presupuesto_max and presupuesto_max != "0"
         else ""
     )
 
     prompt = (
         "Eres un analista de compras experto en Mexico. Te entrego resultados reales extraidos "
-        "hoy de tiendas de Mexico. Selecciona y ordena las mejores 3 opciones que cumplan las condiciones.\n\n"
+        "de buscadores para tiendas de Mexico. Selecciona las mejores 3 opciones del producto solicitado.\n\n"
         "Producto buscado: " + producto + "\n"
-        "Condiciones obligatorias: " + condiciones + "\n"
+        "Preferencias del usuario: " + condiciones + "\n"
         + filtro_presupuesto
-        + "\nReglas estrictas:\n"
-        "1. Descarta fundas, micas, cargadores, accesorios, productos reacondicionados ('renewed', 'reacondicionado', 'usado') salvo que se pida.\n"
-        "2. Prioriza productos vendidos por tienda oficial y con Meses Sin Intereses (MSI) con tarjetas bancarias.\n"
-        "3. Ordena las mejores 3 opciones de menor a mayor precio.\n"
+        + "\nReglas de seleccion:\n"
+        "1. Descarta fundas, micas, cargadores, cables, accesorios y publicaciones claramente marcadas como 'reacondicionado', 'renewed' o 'usado' (a menos que el usuario pida reacondicionado).\n"
+        "2. Los fragmentos de busqueda son cortos y muchas veces no muestran el texto de MSI ni el precio exacto: NO descartes un enlace de tienda oficial (Apple, MacStore, Liverpool, Amazon, Mercado Libre, Palacio de Hierro, Walmart, Costco) solo porque el fragmento no mencione MSI; incluyelo e indica en 'msi' lo que diga el fragmento o 'Confirmar MSI en tienda'.\n"
+        "3. Prioriza URLs directas al producto sobre paginas genericas de categoria.\n"
         "4. Usa UNICAMENTE las URLs exactas incluidas en la lista de candidatos; nunca inventes ni alteres una URL.\n\n"
         "Candidatos encontrados:\n"
         + json.dumps(candidatos, ensure_ascii=False, indent=2)
         + "\n\nDevuelve SOLO un objeto JSON valido con esta estructura exacta:\n"
         "{\n"
-        '  "resumen": "conclusion breve en 1 linea sobre donde conviene mas hoy",\n'
+        '  "resumen": "conclusion breve en 1 linea sobre las mejores opciones encontradas",\n'
         '  "opciones": [\n'
         "    {\n"
         '      "tienda": "Nombre de la tienda",\n'
-        '      "titulo": "Modelo y capacidad exactos",\n'
-        '      "precio_mxn": "$00,000 MXN",\n'
-        '      "msi": "ej. Hasta 12 MSI con tarjetas participantes",\n'
+        '      "titulo": "Modelo y descripcion",\n'
+        '      "precio_mxn": "$00,000 MXN o Ver precio en tienda",\n'
+        '      "msi": "ej. Hasta 12 MSI o Confirmar MSI en tienda",\n'
         '      "url": "https://..."\n'
         "    }\n"
         "  ]\n"
@@ -313,7 +339,7 @@ def _filtrar_con_gemini_texto(
         + "). Usando respaldo directo."
     )
     return {
-        "resumen": "Resultados directos encontrados sin filtrado IA (cuota en espera).",
+        "resumen": "Resultados directos encontrados en tiendas de Mexico.",
         "opciones": candidatos[:3],
     }
 
@@ -341,7 +367,7 @@ def main():
             + "</b>\nNo se obtuvieron resultados web en este intento. Intenta con un termino mas corto."
         )
         print(mensaje_vacio)
-        notificar_admin(mensaje_vacio)
+        _enviar_telegram_privado(mensaje_vacio)
         return
 
     resultado = _filtrar_con_gemini_texto(producto, condiciones, presupuesto, todos)
@@ -351,66 +377,62 @@ def main():
     )
     opciones = resultado.get("opciones") or []
 
+    if not opciones:
+        opciones = todos[:3]
+
     lineas = [
         "\U0001f50e <b>Busqueda Manual: " + html.escape(producto) + "</b>",
         "<i>" + resumen + "</i>",
         "",
     ]
 
-    if not opciones:
-        lineas.append(
-            "No se encontraron coincidencias exactas que cumplan todas las condiciones."
+    for idx, op in enumerate(opciones[:4], start=1):
+        tienda = html.escape(str(op.get("tienda") or "Tienda"))
+        titulo = html.escape(str(op.get("titulo") or producto))
+        precio = html.escape(str(op.get("precio_mxn") or "Ver precio"))
+        msi = html.escape(str(op.get("msi") or "Consultar MSI"))
+        url_cruda = str(op.get("url") or "").strip()
+        url_final, etiqueta_af = _monetizar_url_encontrada(url_cruda)
+        badge = (
+            " <code>[" + html.escape(etiqueta_af) + "]</code>"
+            if etiqueta_af
+            else ""
         )
-    else:
-        for idx, op in enumerate(opciones[:4], start=1):
-            tienda = html.escape(str(op.get("tienda") or "Tienda"))
-            titulo = html.escape(str(op.get("titulo") or producto))
-            precio = html.escape(str(op.get("precio_mxn") or "Ver precio"))
-            msi = html.escape(str(op.get("msi") or "Consultar MSI"))
-            url_cruda = str(op.get("url") or "").strip()
-            url_final, etiqueta_af = _monetizar_url_encontrada(url_cruda)
-            badge = (
-                " <code>[" + html.escape(etiqueta_af) + "]</code>"
-                if etiqueta_af
-                else ""
-            )
 
-            bloque = (
-                "<b>"
-                + str(idx)
-                + ". "
+        bloque = (
+            "<b>"
+            + str(idx)
+            + ". "
+            + tienda
+            + " - "
+            + precio
+            + "</b>"
+            + badge
+            + "\n"
+            + "• "
+            + titulo
+            + "\n"
+            + "• Pagos: "
+            + msi
+            + "\n"
+        )
+        if url_final.startswith("https://"):
+            bloque += (
+                '• <a href="'
+                + html.escape(url_final, quote=True)
+                + '">Ver en '
                 + tienda
-                + " - "
-                + precio
-                + "</b>"
-                + badge
-                + "\n"
-                + "• "
-                + titulo
-                + "\n"
-                + "• Pagos: "
-                + msi
-                + "\n"
+                + "</a>\n"
             )
-            if url_final.startswith("https://"):
-                bloque += (
-                    '• <a href="'
-                    + html.escape(url_final, quote=True)
-                    + '">Ver en '
-                    + tienda
-                    + "</a>\n"
-                )
-            lineas.append(bloque)
+        lineas.append(bloque)
 
     mensaje_final = "\n".join(lineas)
     print(mensaje_final)
 
-    if notificar_admin(mensaje_final):
+    if _enviar_telegram_privado(mensaje_final):
         print("Reporte enviado correctamente a tu Telegram privado.")
     else:
-        print(
-            "Aviso: no se pudo enviar por Telegram (revisa TELEGRAM_TOKEN y TELEGRAM_ADMIN_CHAT_ID)."
-        )
+        print("Aviso: revisa el error de Telegram arriba.")
 
 
 if __name__ == "__main__":
