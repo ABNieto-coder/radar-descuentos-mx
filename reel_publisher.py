@@ -34,6 +34,7 @@ COLUMNAS_LOG_REELS = [
 ]
 ARCHIVO_COMENTARIOS_RESPONDIDOS = "comentarios_respondidos.txt"
 MAX_RESPUESTAS_COMENTARIOS_POR_EJECUCION = 5
+UMBRAL_DESCUENTO_HISTORIA = int(os.getenv("IG_STORY_MIN_DESCUENTO", "35") or "35")
 
 GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
 MODELOS_PREFERIDOS = [
@@ -322,6 +323,11 @@ def _normalizar_descuento(descuento: str) -> str:
     if not 1 <= numero <= 95:
         return ""
     return f"{numero}%"
+
+
+def _extraer_porcentaje_numerico(pct_txt: str) -> int:
+    match = re.search(r"(\d{1,3})", pct_txt or "")
+    return int(match.group(1)) if match else 0
 
 
 ABREVIACIONES_VOZ = [
@@ -1556,28 +1562,36 @@ def responder_comentarios_pendientes(ultimos_reels: int = 25) -> int:
     return enviadas
 
 
-def _subir_y_publicar_reel(ig_user_id: str, access_token: str, ruta_mp4: str, caption: str) -> str:
+def _subir_y_publicar_video_ig(
+    ig_user_id: str,
+    access_token: str,
+    ruta_mp4: str,
+    media_type: str = "REELS",
+    caption: str = "",
+) -> str:
     if not os.path.exists(ruta_mp4) or os.path.getsize(ruta_mp4) == 0:
-        print("[REEL] Archivo MP4 vacío o inexistente antes de subir.")
+        print(f"[{media_type}] Archivo MP4 vacío o inexistente antes de subir.")
         return ""
 
     file_size = os.path.getsize(ruta_mp4)
+    payload_init = {
+        "media_type": media_type,
+        "upload_type": "resumable",
+        "access_token": access_token,
+    }
+    if media_type == "REELS":
+        payload_init["caption"] = caption
+        payload_init["share_to_feed"] = "true"
 
     res_init = requests.post(
         f"https://graph.facebook.com/{IG_API_VERSION}/{ig_user_id}/media",
-        data={
-            "media_type": "REELS",
-            "upload_type": "resumable",
-            "caption": caption,
-            "share_to_feed": "true",
-            "access_token": access_token,
-        },
+        data=payload_init,
         timeout=30,
     )
     data_init = res_init.json()
     if "id" not in data_init:
         err = data_init.get("error", {}) if isinstance(data_init, dict) else {}
-        print(f"[REEL] Error iniciando contenedor: code={err.get('code')} msg={err.get('message', '')}")
+        print(f"[{media_type}] Error iniciando contenedor: code={err.get('code')} msg={err.get('message', '')}")
         return ""
 
     creation_id = data_init["id"]
@@ -1604,7 +1618,7 @@ def _subir_y_publicar_reel(ig_user_id: str, access_token: str, ruta_mp4: str, ca
         data_up = {}
 
     if not res_up.ok or data_up.get("success") is False:
-        print(f"[REEL] Error subiendo video (HTTP {res_up.status_code})")
+        print(f"[{media_type}] Error subiendo video (HTTP {res_up.status_code})")
         return ""
 
     for _ in range(24):
@@ -1617,17 +1631,17 @@ def _subir_y_publicar_reel(ig_user_id: str, access_token: str, ruta_mp4: str, ca
             )
             status_data = res_st.json()
         except Exception as e:
-            print(f"[REEL] Aviso consultando estado del contenedor: {type(e).__name__}")
+            print(f"[{media_type}] Aviso consultando estado del contenedor: {type(e).__name__}")
             continue
 
         status_code = status_data.get("status_code")
         if status_code == "FINISHED":
             break
         if status_code in ("ERROR", "EXPIRED"):
-            print(f"[REEL] Meta rechazó el video: {status_code}")
+            print(f"[{media_type}] Meta rechazó el video: {status_code}")
             return ""
     else:
-        print("[REEL] Tiempo agotado esperando procesamiento de Meta.")
+        print(f"[{media_type}] Tiempo agotado esperando procesamiento de Meta.")
         return ""
 
     res_pub = requests.post(
@@ -1641,12 +1655,24 @@ def _subir_y_publicar_reel(ig_user_id: str, access_token: str, ruta_mp4: str, ca
     data_pub = res_pub.json()
     if "id" not in data_pub:
         err = data_pub.get("error", {}) if isinstance(data_pub, dict) else {}
-        print(f"[REEL] Error publicando Reel: code={err.get('code')} msg={err.get('message', '')}")
+        print(f"[{media_type}] Error publicando: code={err.get('code')} msg={err.get('message', '')}")
         return ""
 
     media_id = str(data_pub["id"])
-    print(f"[REEL] ¡Reel publicado con éxito! ID: {media_id}")
+    print(f"[{media_type}] ¡Publicado con éxito! ID: {media_id}")
     return media_id
+
+
+def _subir_y_publicar_reel(ig_user_id: str, access_token: str, ruta_mp4: str, caption: str) -> str:
+    return _subir_y_publicar_video_ig(
+        ig_user_id, access_token, ruta_mp4, media_type="REELS", caption=caption
+    )
+
+
+def _subir_y_publicar_historia(ig_user_id: str, access_token: str, ruta_mp4: str) -> str:
+    return _subir_y_publicar_video_ig(
+        ig_user_id, access_token, ruta_mp4, media_type="STORIES"
+    )
 
 
 def preparar_reel(oferta: dict, carpeta: str, ruta_mp4: str = "") -> dict:
@@ -1713,6 +1739,13 @@ def publicar_reel_en_instagram(oferta: dict) -> bool:
                 )
                 if media_id:
                     registrar_reel_log(oferta, reel["datos"], reel["gancho"], media_id)
+                    pct_num = _extraer_porcentaje_numerico(reel["datos"].get("pct", ""))
+                    if pct_num >= UMBRAL_DESCUENTO_HISTORIA:
+                        print(f"[STORIES] Oferta con {pct_num}% >= {UMBRAL_DESCUENTO_HISTORIA}%; publicando también en Historias...")
+                        try:
+                            _subir_y_publicar_historia(ig_user_id, access_token, reel["ruta_mp4"])
+                        except Exception as e_st:
+                            print(f"[STORIES] Aviso publicando historia: {type(e_st).__name__}")
                     return True
             except Exception as e:
                 print(f"[REEL] Excepción al subir/publicar (intento {intento + 1}): {type(e).__name__}")
