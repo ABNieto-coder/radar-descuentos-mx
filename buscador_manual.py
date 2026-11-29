@@ -3,7 +3,6 @@ import json
 import os
 import re
 import time
-import xml.etree.ElementTree as ET
 from urllib.parse import urlparse, parse_qs, urlencode, urlunparse
 
 import requests
@@ -11,22 +10,10 @@ import requests
 from bot import blindar_link_afiliado, es_url_producto_exacto, normalizar_url
 
 GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
-MODELOS_TEXTO = [
+MODELOS_GROUNDING = [
     "gemini-3.8-flash",
     "gemini-3.5-flash-lite",
-    "gemini-3-flash-preview",
-    "gemma-4-31b-it",
 ]
-
-HEADERS_RSS = {
-    "User-Agent": (
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-        "AppleWebKit/537.36 (KHTML, like Gecko) "
-        "Chrome/131.0.0.0 Safari/537.36"
-    ),
-    "Accept": "application/rss+xml, application/xml, text/xml;q=0.9, */*;q=0.8",
-    "Accept-Language": "es-MX,es;q=0.9",
-}
 
 TIENDAS_MX = {
     "mercadolibre.com.mx": "Mercado Libre",
@@ -67,26 +54,6 @@ def _enviar_telegram_privado(mensaje_html: str) -> bool:
             return True
 
         print("Error API Telegram HTTP " + str(res.status_code) + ": " + res.text[:200])
-        if res.status_code == 400 and "chat not found" in res.text.lower():
-            print(
-                "Sugerencia: abre Telegram, busca tu bot y enviale /start. "
-                "Revisando getUpdates para detectar chat_id activos..."
-            )
-            upd = requests.get(
-                "https://api.telegram.org/bot" + token + "/getUpdates",
-                timeout=15,
-            )
-            if upd.ok:
-                ids_detectados = set()
-                for item in upd.json().get("result") or []:
-                    msg = item.get("message") or item.get("edited_message") or {}
-                    cid = (msg.get("chat") or {}).get("id")
-                    if cid is not None:
-                        ids_detectados.add(str(cid))
-                if ids_detectados:
-                    print("Chat IDs recientes detectados en el bot: " + ", ".join(ids_detectados))
-                else:
-                    print("El bot aun no tiene mensajes recientes. Enviale /start primero.")
         return False
     except Exception as e:
         print("Excepcion enviando Telegram: " + type(e).__name__ + " - " + str(e)[:120])
@@ -193,96 +160,21 @@ def _identificar_tienda_mx(url_str: str) -> str:
     return ""
 
 
-def _buscar_en_bing_rss_mx(producto: str) -> list:
-    candidatos = []
-    dominios_consulta = [
-        "mercadolibre.com.mx",
-        "amazon.com.mx",
-        "liverpool.com.mx",
-        "elpalaciodehierro.com",
-        "walmart.com.mx",
-        "costco.com.mx",
-        "macstoreonline.com.mx",
-        "ishopmixup.com",
-    ]
-    urls_vistas = set()
-
-    for dominio in dominios_consulta:
-        q = producto + " site:" + dominio
-        try:
-            res = requests.get(
-                "https://www.bing.com/search",
-                params={
-                    "q": q,
-                    "format": "rss",
-                    "cc": "MX",
-                    "setlang": "es-MX",
-                },
-                headers=HEADERS_RSS,
-                timeout=15,
-            )
-            if not res.ok:
-                continue
-
-            raiz = ET.fromstring(res.text)
-            agregados_tienda = 0
-            for item in raiz.findall(".//item"):
-                if agregados_tienda >= 3:
-                    break
-                titulo = (item.findtext("title") or "").strip()
-                link = (item.findtext("link") or "").strip()
-                desc = (item.findtext("description") or "").strip()
-
-                if not link.startswith("https://") or link in urls_vistas:
-                    continue
-
-                tienda_valida = _identificar_tienda_mx(link)
-                if not tienda_valida:
-                    continue
-
-                urls_vistas.add(link)
-                agregados_tienda += 1
-
-                texto_completo = titulo + " " + desc
-                match_precio = re.search(
-                    r"\$\s?[0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]{2})?",
-                    texto_completo,
-                )
-                precio_str = (
-                    match_precio.group(0).replace(" ", "") + " MXN"
-                    if match_precio
-                    else "Ver precio en tienda"
-                )
-
-                match_msi = re.search(
-                    r"(\d+\s*(?:MSI|meses\s*sin\s*intereses))",
-                    texto_completo,
-                    flags=re.IGNORECASE,
-                )
-                msi_str = (
-                    match_msi.group(1)
-                    if match_msi
-                    else "Consultar MSI en tienda"
-                )
-
-                candidatos.append(
-                    {
-                        "tienda": tienda_valida,
-                        "titulo": titulo[:150],
-                        "precio_mxn": precio_str,
-                        "msi": msi_str,
-                        "url": link,
-                        "detalle_extra": desc[:240],
-                    }
-                )
-        except Exception as e:
-            print("Aviso consultando " + dominio + ": " + type(e).__name__)
-
-    return candidatos
+def _extraer_urls_grounding(candidato: dict) -> list:
+    urls_mx = []
+    meta = candidato.get("groundingMetadata") or {}
+    chunks = meta.get("groundingChunks") or []
+    for ch in chunks:
+        web = ch.get("web") or {}
+        uri = str(web.get("uri") or "").strip()
+        titulo = str(web.get("title") or "").strip()
+        if uri.startswith("https://") and _identificar_tienda_mx(uri):
+            urls_mx.append({"tienda": _identificar_tienda_mx(uri), "titulo": titulo, "url": uri})
+    return urls_mx
 
 
-def _filtrar_con_gemini_texto(
-    producto: str, condiciones: str, presupuesto_max: str, candidatos: list
+def _buscar_con_gemini_grounding(
+    producto: str, condiciones: str, presupuesto_max: str
 ) -> dict:
     api_key = (
         os.environ.get("GEMINI_BUSCADOR_KEY", "").strip()
@@ -292,33 +184,31 @@ def _filtrar_con_gemini_texto(
         raise RuntimeError("Falta GEMINI_BUSCADOR_KEY o GEMINI_API_KEY en los secretos.")
 
     filtro_presupuesto = (
-        "Presupuesto maximo deseado: $" + presupuesto_max + " MXN.\n"
+        "- Presupuesto maximo: $" + presupuesto_max + " MXN.\n"
         if presupuesto_max and presupuesto_max != "0"
         else ""
     )
 
     prompt = (
-        "Eres un analista de compras experto en Mexico. Te entrego resultados reales extraidos "
-        "de tiendas oficiales de Mexico. Selecciona las mejores 3 opciones del producto solicitado.\n\n"
+        "Eres un analista de compras experto en Mexico. Usa Google Search para buscar precios reales vigentes hoy en "
+        "tiendas oficiales de Mexico (Amazon Mexico, Mercado Libre Mexico, Liverpool, El Palacio de Hierro, Walmart Mexico, "
+        "Costco Mexico, Sams Club Mexico, Apple Store Mexico, MacStore, iShop Mixup).\n\n"
         "Producto buscado: " + producto + "\n"
-        "Preferencias del usuario: " + condiciones + "\n"
+        "Condiciones: " + condiciones + "\n"
         + filtro_presupuesto
-        + "\nReglas de seleccion:\n"
-        "1. Descarta fundas, micas, cargadores, cables, accesorios y publicaciones claramente marcadas como 'reacondicionado', 'renewed' o 'usado' (a menos que el usuario pida reacondicionado).\n"
-        "2. Los fragmentos de busqueda son cortos y muchas veces no muestran el texto de MSI ni el precio exacto: NO descartes un enlace de tienda oficial solo porque el fragmento no mencione MSI; incluyelo e indica en 'msi' lo que diga el fragmento o 'Confirmar MSI en tienda'.\n"
-        "3. Prioriza URLs directas al producto sobre paginas genericas de categoria.\n"
-        "4. Usa UNICAMENTE las URLs exactas incluidas en la lista de candidatos; nunca inventes ni alteres una URL.\n\n"
-        "Candidatos encontrados:\n"
-        + json.dumps(candidatos, ensure_ascii=False, indent=2)
-        + "\n\nDevuelve SOLO un objeto JSON valido con esta estructura exacta:\n"
+        + "\nInstrucciones:\n"
+        "1. Encuentra las mejores 3 opciones disponibles hoy en tiendas de Mexico.\n"
+        "2. Indica el precio real en MXN y los Meses Sin Intereses (MSI) disponibles segun la tienda.\n"
+        "3. Incluye URLs reales de esas tiendas en Mexico (mercadolibre.com.mx, amazon.com.mx, liverpool.com.mx, etc.).\n\n"
+        "Responde UNICAMENTE con un objeto JSON valido (sin markdown) con esta estructura:\n"
         "{\n"
-        '  "resumen": "conclusion breve en 1 linea sobre las mejores opciones encontradas",\n'
+        '  "resumen": "conclusion breve en 1 linea sobre donde conviene mas comprar hoy",\n'
         '  "opciones": [\n'
         "    {\n"
         '      "tienda": "Nombre de la tienda",\n'
-        '      "titulo": "Modelo y descripcion",\n'
-        '      "precio_mxn": "$00,000 MXN o Ver precio en tienda",\n'
-        '      "msi": "ej. Hasta 12 MSI o Confirmar MSI en tienda",\n'
+        '      "titulo": "Modelo y capacidad exactos",\n'
+        '      "precio_mxn": "$00,000 MXN",\n'
+        '      "msi": "ej. Hasta 12 o 18 MSI con tarjetas bancarias",\n'
         '      "url": "https://..."\n'
         "    }\n"
         "  ]\n"
@@ -326,7 +216,7 @@ def _filtrar_con_gemini_texto(
     )
 
     errores = []
-    for modelo in MODELOS_TEXTO:
+    for modelo in MODELOS_GROUNDING:
         url = GEMINI_BASE_URL + "/models/" + modelo + ":generateContent"
         try:
             res = requests.post(
@@ -337,56 +227,52 @@ def _filtrar_con_gemini_texto(
                 },
                 json={
                     "contents": [{"parts": [{"text": prompt}]}],
+                    "tools": [{"google_search": {}}],
                     "generationConfig": {
                         "temperature": 0.1,
                         "maxOutputTokens": 2048,
-                        "responseMimeType": "application/json",
                     },
                 },
-                timeout=35,
+                timeout=40,
             )
-            if res.status_code == 404:
-                errores.append(modelo + ": HTTP 404")
-                continue
             if res.status_code in (429, 503):
                 errores.append(modelo + ": HTTP " + str(res.status_code))
-                time.sleep(2)
+                time.sleep(3)
                 continue
             if not res.ok:
                 detalle = res.text[:140].replace("\n", " ")
-                errores.append(
-                    modelo + ": HTTP " + str(res.status_code) + " (" + detalle + ")"
-                )
+                errores.append(modelo + ": HTTP " + str(res.status_code) + " (" + detalle + ")")
                 continue
 
             data = res.json()
-            candidatos_resp = data.get("candidates") or []
-            if not candidatos_resp:
+            candidatos = data.get("candidates") or []
+            if not candidatos:
                 errores.append(modelo + ": sin candidatos")
                 continue
 
-            partes = candidatos_resp[0].get("content", {}).get("parts") or []
+            candidato0 = candidatos[0]
+            fuentes_reales = _extraer_urls_grounding(candidato0)
+
+            partes = candidato0.get("content", {}).get("parts") or []
             texto = "".join(p.get("text", "") for p in partes).strip()
             limpio = re.sub(
                 r"^```(?:json)?|```$", "", texto, flags=re.MULTILINE
             ).strip()
             match = re.search(r"\{.*\}", limpio, flags=re.DOTALL)
             if match:
-                return json.loads(match.group(0))
+                parsed = json.loads(match.group(0))
+                opciones = parsed.get("opciones") or []
+                for idx, op in enumerate(opciones):
+                    u = str(op.get("url") or "").strip()
+                    if (not u.startswith("https://") or "vertexaisearch" in u) and idx < len(fuentes_reales):
+                        op["url"] = fuentes_reales[idx]["url"]
+                return parsed
 
-            errores.append(modelo + ": respuesta sin JSON valido")
+            errores.append(modelo + ": sin JSON (" + limpio[:100].replace("\n", " ") + ")")
         except Exception as e:
             errores.append(modelo + ": " + type(e).__name__ + " - " + str(e)[:100])
 
-    print(
-        "Aviso: Gemini no pudo filtrar ("
-        + " | ".join(errores)
-        + "). Usando respaldo directo."
-    )
-    return {
-        "resumen": "Opciones directas encontradas en tiendas de Mexico.",
-        "opciones": candidatos[:4],
-    }
+    raise RuntimeError("Fallo Grounding (" + " | ".join(errores) + ")")
 
 
 def main():
@@ -401,29 +287,13 @@ def main():
         print("Error: no se recibio ningun producto en INPUT_PRODUCTO.")
         return
 
-    print("Buscando en web: '" + producto + "' | Condiciones: '" + condiciones + "'")
-    todos = _buscar_en_bing_rss_mx(producto)
-    print("Candidatos validos recolectados: " + str(len(todos)) + " en tiendas de Mexico.")
-
-    if not todos:
-        mensaje_vacio = (
-            "\U0001f50e <b>Busqueda Manual: "
-            + html.escape(producto)
-            + "</b>\nNo se obtuvieron resultados en tiendas de Mexico en este intento. Intenta con un termino mas corto."
-        )
-        print(mensaje_vacio)
-        _enviar_telegram_privado(mensaje_vacio)
-        return
-
-    resultado = _filtrar_con_gemini_texto(producto, condiciones, presupuesto, todos)
+    print("Buscando con Google Search Grounding: '" + producto + "'")
+    resultado = _buscar_con_gemini_grounding(producto, condiciones, presupuesto)
 
     resumen = html.escape(
         str(resultado.get("resumen") or "Resultados encontrados")
     )
     opciones = resultado.get("opciones") or []
-
-    if not opciones:
-        opciones = todos[:4]
 
     lineas = [
         "\U0001f50e <b>Busqueda Manual: " + html.escape(producto) + "</b>",
@@ -431,45 +301,50 @@ def main():
         "",
     ]
 
-    for idx, op in enumerate(opciones[:4], start=1):
-        tienda = html.escape(str(op.get("tienda") or "Tienda"))
-        titulo = html.escape(str(op.get("titulo") or producto))
-        precio = html.escape(str(op.get("precio_mxn") or "Ver precio"))
-        msi = html.escape(str(op.get("msi") or "Consultar MSI"))
-        url_cruda = str(op.get("url") or "").strip()
-        url_final, etiqueta_af = _monetizar_url_encontrada(url_cruda)
-        badge = (
-            " <code>[" + html.escape(etiqueta_af) + "]</code>"
-            if etiqueta_af
-            else ""
+    if not opciones:
+        lineas.append(
+            "No se encontraron coincidencias exactas que cumplan todas las condiciones."
         )
-
-        bloque = (
-            "<b>"
-            + str(idx)
-            + ". "
-            + tienda
-            + " - "
-            + precio
-            + "</b>"
-            + badge
-            + "\n"
-            + "• "
-            + titulo
-            + "\n"
-            + "• Pagos: "
-            + msi
-            + "\n"
-        )
-        if url_final.startswith("https://"):
-            bloque += (
-                '• <a href="'
-                + html.escape(url_final, quote=True)
-                + '">Ver en '
-                + tienda
-                + "</a>\n"
+    else:
+        for idx, op in enumerate(opciones[:4], start=1):
+            tienda = html.escape(str(op.get("tienda") or "Tienda"))
+            titulo = html.escape(str(op.get("titulo") or producto))
+            precio = html.escape(str(op.get("precio_mxn") or "Ver precio"))
+            msi = html.escape(str(op.get("msi") or "Consultar MSI"))
+            url_cruda = str(op.get("url") or "").strip()
+            url_final, etiqueta_af = _monetizar_url_encontrada(url_cruda)
+            badge = (
+                " <code>[" + html.escape(etiqueta_af) + "]</code>"
+                if etiqueta_af
+                else ""
             )
-        lineas.append(bloque)
+
+            bloque = (
+                "<b>"
+                + str(idx)
+                + ". "
+                + tienda
+                + " - "
+                + precio
+                + "</b>"
+                + badge
+                + "\n"
+                + "• "
+                + titulo
+                + "\n"
+                + "• Pagos: "
+                + msi
+                + "\n"
+            )
+            if url_final.startswith("https://"):
+                bloque += (
+                    '• <a href="'
+                    + html.escape(url_final, quote=True)
+                    + '">Ver en '
+                    + tienda
+                    + "</a>\n"
+                )
+            lineas.append(bloque)
 
     mensaje_final = "\n".join(lineas)
     print(mensaje_final)
