@@ -14,7 +14,6 @@ GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
 MODELOS_GROUNDING = [
     "gemini-3.8-flash",
     "gemini-3.5-flash-lite",
-    "gemini-2.5-flash",
 ]
 
 
@@ -102,9 +101,12 @@ def _monetizar_url_encontrada(url_raw: str) -> tuple:
 def _buscar_mejores_opciones(
     producto: str, condiciones: str, presupuesto_max: str
 ) -> dict:
-    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    api_key = (
+        os.environ.get("GEMINI_BUSCADOR_KEY", "").strip()
+        or os.environ.get("GEMINI_API_KEY", "").strip()
+    )
     if not api_key:
-        raise RuntimeError("Falta GEMINI_API_KEY en los secretos.")
+        raise RuntimeError("Falta GEMINI_BUSCADOR_KEY o GEMINI_API_KEY en los secretos.")
 
     filtro_presupuesto = (
         "- Presupuesto maximo: $" + presupuesto_max + " MXN.\n"
