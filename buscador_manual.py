@@ -1,8 +1,8 @@
-
 import html
 import json
 import os
 import re
+import time
 from urllib.parse import urlparse, parse_qs, urlencode, urlunparse
 
 import requests
@@ -12,9 +12,8 @@ from servicios_extra import notificar_admin
 
 GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
 MODELOS_GROUNDING = [
-    "gemini-4-hydrogen",
-    "gemini-3.8-flash",
-    "gemini-3.5-flash-lite",
+    "gemini-2.5-flash",
+    "gemini-2.0-flash",
 ]
 
 
@@ -145,6 +144,10 @@ def _buscar_mejores_opciones(producto: str, condiciones: str, presupuesto_max: s
             )
             if res.status_code == 404:
                 continue
+            if res.status_code == 429:
+                ultimo_error = f"HTTP 429 en {modelo}"
+                time.sleep(4)
+                continue
             if not res.ok:
                 ultimo_error = f"HTTP {res.status_code} en {modelo}"
                 continue
@@ -178,40 +181,4 @@ def main():
     opciones = resultado.get("opciones") or []
 
     lineas = [
-        f"🔎 <b>Búsqueda Manual: {html.escape(producto)}</b>",
-        f"<i>{resumen}</i>",
-        "",
-    ]
-
-    if not opciones:
-        lineas.append("No se encontraron coincidencias exactas que cumplan todas las condiciones.")
-    else:
-        for idx, op in enumerate(opciones[:4], start=1):
-            tienda = html.escape(str(op.get("tienda") or "Tienda"))
-            titulo = html.escape(str(op.get("titulo") or producto))
-            precio = html.escape(str(op.get("precio_mxn") or "Ver precio"))
-            msi = html.escape(str(op.get("msi") or "Consultar MSI"))
-            url_cruda = str(op.get("url") or "").strip()
-            url_final, etiqueta_af = _monetizar_url_encontrada(url_cruda)
-            badge = f" <code>[{html.escape(etiqueta_af)}]</code>" if etiqueta_af else ""
-
-            bloque = (
-                f"<b>{idx}. {tienda} — {precio}</b>{badge}\n"
-                f"• {titulo}\n"
-                f"• Pagos: {msi}\n"
-            )
-            if url_final.startswith("https://"):
-                bloque += f"• <a href=\"{html.escape(url_final, quote=True)}\">Ver en {tienda}</a>\n"
-            lineas.append(bloque)
-
-    mensaje_final = "\n".join(lineas)
-    print(mensaje_final)
-
-    if notificar_admin(mensaje_final):
-        print("Reporte enviado correctamente a tu Telegram privado.")
-    else:
-        print("Aviso: no se pudo enviar por Telegram (revisa TELEGRAM_TOKEN y TELEGRAM_ADMIN_CHAT_ID).")
-
-
-if __name__ == "__main__":
-    main()
+        f"🔎 <b>Búsqueda Manual:
