@@ -3,7 +3,8 @@ import json
 import os
 import re
 import time
-from urllib.parse import urlparse, parse_qs, urlencode, urlunparse, unquote, quote_plus
+import xml.etree.ElementTree as ET
+from urllib.parse import urlparse, parse_qs, urlencode, urlunparse
 
 import requests
 
@@ -16,13 +17,13 @@ MODELOS_TEXTO = [
     "gemini-3.5-flash-lite",
 ]
 
-HEADERS_WEB = {
+HEADERS_RSS = {
     "User-Agent": (
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
         "AppleWebKit/537.36 (KHTML, like Gecko) "
         "Chrome/131.0.0.0 Safari/537.36"
     ),
-    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    "Accept": "application/rss+xml, application/xml, text/xml;q=0.9, */*;q=0.8",
     "Accept-Language": "es-MX,es;q=0.9",
 }
 
@@ -108,115 +109,13 @@ def _monetizar_url_encontrada(url_raw: str) -> tuple:
     return limpia, ""
 
 
-def _buscar_en_mercadolibre_mx(producto: str, presupuesto_max: str) -> list:
-    candidatos = []
-    slug = re.sub(r"[^a-zA-Z0-9]+", "-", producto.strip()).strip("-").lower()
-    url_listado = "https://listado.mercadolibre.com.mx/" + slug + "_ITEM*CONDITION_2230284"
-
-    limite_num = 0.0
-    try:
-        limite_num = float(presupuesto_max) if presupuesto_max else 0.0
-    except ValueError:
-        limite_num = 0.0
-
-    try:
-        res = requests.get(url_listado, headers=HEADERS_WEB, timeout=20)
-        if not res.ok:
-            print("Aviso listado Mercado Libre HTTP " + str(res.status_code))
-            return candidatos
-
-        html_texto = res.text
-        tarjetas = re.findall(
-            r'<li[^>]+class="[^"]*ui-search-layout__item[^"]*"[^>]*>(.*?)</li>',
-            html_texto,
-            flags=re.DOTALL | re.IGNORECASE,
-        )
-
-        for card in tarjetas[:15]:
-            match_link = re.search(
-                r'href="(https://(?:www\.|articulo\.)?mercadolibre\.com\.mx/[^"#?]+)"',
-                card,
-            )
-            if not match_link:
-                continue
-            url_item = match_link.group(1).strip()
-
-            match_titulo = re.search(
-                r'class="[^"]*poly-component__title[^"]*"[^>]*>(.*?)</a>',
-                card,
-                flags=re.DOTALL,
-            ) or re.search(
-                r'class="[^"]*ui-search-item__title[^"]*"[^>]*>(.*?)</',
-                card,
-                flags=re.DOTALL,
-            )
-            titulo = (
-                re.sub(r"<[^>]+>", "", html.unescape(match_titulo.group(1))).strip()
-                if match_titulo
-                else producto
-            )
-
-            match_precio = re.search(
-                r'andes-money-amount__fraction"[^>]*>([0-9,\.]+)<',
-                card,
-            )
-            precio_str = "Ver precio en ML"
-            if match_precio:
-                num_txt = match_precio.group(1).replace(",", "").replace(".", "")
-                try:
-                    val = float(num_txt)
-                    if limite_num > 0 and val > limite_num:
-                        continue
-                    precio_str = "${:,.0f} MXN".format(val)
-                except ValueError:
-                    precio_str = "$" + match_precio.group(1) + " MXN"
-
-            match_msi = re.search(
-                r"(\d+\s*meses\s*sin\s*intereses)",
-                re.sub(r"<[^>]+>", " ", card),
-                flags=re.IGNORECASE,
-            )
-            msi_txt = match_msi.group(1) if match_msi else "Consultar MSI en publicacion"
-
-            es_oficial = "Tienda oficial" in card or "poly-component__seller" in card
-            candidatos.append(
-                {
-                    "tienda": "Mercado Libre" + (" (Tienda Oficial)" if es_oficial else ""),
-                    "titulo": titulo[:140],
-                    "precio_mxn": precio_str,
-                    "msi": msi_txt,
-                    "url": url_item,
-                    "detalle_extra": "Nuevo en Mercado Libre MX",
-                }
-            )
-    except Exception as e:
-        print("Aviso buscando en Mercado Libre: " + type(e).__name__)
-    return candidatos[:7]
-
-
-def _extraer_url_ddg(href_raw: str) -> str:
-    if not href_raw:
-        return ""
-    if href_raw.startswith("//"):
-        href_raw = "https:" + href_raw
-    try:
-        parsed = urlparse(href_raw)
-        if "duckduckgo.com" in (parsed.netloc or ""):
-            qs = parse_qs(parsed.query)
-            uddg = qs.get("uddg")
-            if uddg:
-                return unquote(uddg[0])
-    except ValueError:
-        return ""
-    return href_raw
-
-
 def _nombre_tienda_desde_url(url_str: str) -> str:
     try:
         host = (urlparse(url_str).netloc or "").lower()
     except ValueError:
         return "Tienda Mexico"
     mapa = {
+        "mercadolibre.com.mx": "Mercado Libre",
         "amazon.com.mx": "Amazon Mexico",
         "liverpool.com.mx": "Liverpool",
         "elpalaciodehierro.com": "El Palacio de Hierro",
@@ -227,6 +126,8 @@ def _nombre_tienda_desde_url(url_str: str) -> str:
         "macstoreonline.com.mx": "MacStore",
         "ishopmixup.com": "iShop Mixup",
         "cyberpuerta.mx": "Cyberpuerta",
+        "sears.com.mx": "Sears Mexico",
+        "sanborns.com.mx": "Sanborns",
     }
     for dominio, nombre in mapa.items():
         if dominio in host:
@@ -234,62 +135,79 @@ def _nombre_tienda_desde_url(url_str: str) -> str:
     return host.replace("www.", "")
 
 
-def _buscar_en_duckduckgo_mx(producto: str) -> list:
-    resultados = []
+def _buscar_en_bing_rss_mx(producto: str) -> list:
+    candidatos = []
     consultas = [
-        producto + " precio amazon mexico liverpool walmart",
-        producto + " meses sin intereses macstore palacio de hierro",
+        producto + " precio MXN site:mercadolibre.com.mx",
+        producto + " precio MXN site:amazon.com.mx",
+        producto + " meses sin intereses site:liverpool.com.mx OR site:walmart.com.mx OR site:elpalaciodehierro.com",
+        producto + " precio Mexico site:costco.com.mx OR site:sams.com.mx OR site:macstoreonline.com.mx",
     ]
     urls_vistas = set()
 
     for q in consultas:
         try:
             res = requests.get(
-                "https://lite.duckduckgo.com/lite/?q=" + quote_plus(q) + "&kl=mx-es",
-                headers=HEADERS_WEB,
+                "https://www.bing.com/search",
+                params={
+                    "q": q,
+                    "format": "rss",
+                    "cc": "MX",
+                    "setlang": "es-MX",
+                },
+                headers=HEADERS_RSS,
                 timeout=20,
             )
             if not res.ok:
+                print("Aviso Bing RSS HTTP " + str(res.status_code))
                 continue
 
-            html_texto = res.text
-            enlaces = re.findall(
-                r'<a[^>]+rel="nofollow"[^>]+href="([^"]+)"[^>]*>(.*?)</a>',
-                html_texto,
-                flags=re.DOTALL | re.IGNORECASE,
-            )
-            for href_raw, titulo_html in enlaces:
-                url_real = _extraer_url_ddg(html.unescape(href_raw))
-                if not url_real.startswith("https://") or url_real in urls_vistas:
-                    continue
-                if "duckduckgo.com" in url_real:
-                    continue
-                urls_vistas.add(url_real)
+            raiz = ET.fromstring(res.text)
+            for item in raiz.findall(".//item")[:6]:
+                titulo = (item.findtext("title") or "").strip()
+                link = (item.findtext("link") or "").strip()
+                desc = (item.findtext("description") or "").strip()
 
-                titulo_limpio = re.sub(r"<[^>]+>", "", html.unescape(titulo_html)).strip()
+                if not link.startswith("https://") or link in urls_vistas:
+                    continue
+                urls_vistas.add(link)
+
+                texto_completo = titulo + " " + desc
                 match_precio = re.search(
                     r"\$\s?[0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]{2})?",
-                    titulo_limpio,
+                    texto_completo,
                 )
-                precio_detectado = (
+                precio_str = (
                     match_precio.group(0).replace(" ", "") + " MXN"
                     if match_precio
                     else "Ver precio en tienda"
                 )
 
-                resultados.append(
+                match_msi = re.search(
+                    r"(\d+\s*(?:MSI|meses\s*sin\s*intereses))",
+                    texto_completo,
+                    flags=re.IGNORECASE,
+                )
+                msi_str = (
+                    match_msi.group(1)
+                    if match_msi
+                    else "Consultar MSI en tienda"
+                )
+
+                candidatos.append(
                     {
-                        "tienda": _nombre_tienda_desde_url(url_real),
-                        "titulo": titulo_limpio[:140],
-                        "precio_mxn": precio_detectado,
-                        "msi": "Revisar MSI en tienda",
-                        "url": url_real,
-                        "detalle_extra": "Resultado web Mexico",
+                        "tienda": _nombre_tienda_desde_url(link),
+                        "titulo": titulo[:150],
+                        "precio_mxn": precio_str,
+                        "msi": msi_str,
+                        "url": link,
+                        "detalle_extra": desc[:240],
                     }
                 )
         except Exception as e:
-            print("Aviso DuckDuckGo Lite: " + type(e).__name__)
-    return resultados[:8]
+            print("Aviso consultando Bing RSS: " + type(e).__name__)
+
+    return candidatos
 
 
 def _filtrar_con_gemini_texto(
@@ -413,16 +331,8 @@ def main():
         return
 
     print("Buscando en web: '" + producto + "' | Condiciones: '" + condiciones + "'")
-    resultados_ml = _buscar_en_mercadolibre_mx(producto, presupuesto)
-    resultados_web = _buscar_en_duckduckgo_mx(producto)
-    todos = resultados_ml + resultados_web
-    print(
-        "Candidatos recolectados: "
-        + str(len(resultados_ml))
-        + " en Mercado Libre, "
-        + str(len(resultados_web))
-        + " en otras tiendas."
-    )
+    todos = _buscar_en_bing_rss_mx(producto)
+    print("Candidatos recolectados: " + str(len(todos)) + " en tiendas de Mexico.")
 
     if not todos:
         mensaje_vacio = (
