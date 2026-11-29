@@ -12,8 +12,9 @@ from servicios_extra import notificar_admin
 
 GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
 MODELOS_GROUNDING = [
+    "gemini-3.8-flash",
+    "gemini-3.5-flash-lite",
     "gemini-2.5-flash",
-    "gemini-2.0-flash",
 ]
 
 
@@ -112,7 +113,7 @@ def _buscar_mejores_opciones(
     )
 
     prompt = (
-        "Eres un analista de compras experto en Mexico. Busca en tiendas confiables de Mexico "
+        "Eres un analista de compras experto en Mexico. Usa Google Search para buscar en tiendas confiables de Mexico "
         "(Amazon Mexico, Mercado Libre, Liverpool, Palacio de Hierro, Walmart, Costco, Sams Club, "
         "Apple Store Mexico, MacStore, iShop Mixup, Cyberpuerta, Sears, Sanborns) las mejores opciones vigentes.\n\n"
         "Producto buscado: " + producto + "\n"
@@ -121,11 +122,11 @@ def _buscar_mejores_opciones(
         + "\nReglas estrictas:\n"
         "1. Verifica que el articulo sea NUEVO (descarta reacondicionados, renewed, usados o exhibicion salvo que se pida).\n"
         "2. Verifica si ofrece Meses Sin Intereses (MSI) con tarjetas de credito bancarias generales "
-        "(BBVA, Citibanamex, Banorte, Santander, HSBC, Amex, etc.). Descarta promociones que sean exclusivas "
+        "(BBVA, Citibanamex, Banorte, Santander, HSBC, Amex, etc.). Descarta promociones exclusivas "
         "de una sola tarjeta departamental si se pidio cualquier tarjeta.\n"
         "3. Ordena las mejores 3 opciones reales de menor a mayor precio total.\n"
         "4. Incluye unicamente URLs reales obtenidas de la busqueda; nunca inventes enlaces.\n\n"
-        "Responde UNICAMENTE con un objeto JSON valido con esta estructura:\n"
+        "Devuelve SOLO un objeto JSON valido sin texto adicional ni bloques markdown, con esta estructura exacta:\n"
         "{\n"
         '  "resumen": "conclusion breve en 1 linea sobre donde conviene mas hoy",\n'
         '  "opciones": [\n'
@@ -140,7 +141,7 @@ def _buscar_mejores_opciones(
         "}"
     )
 
-    ultimo_error = ""
+    errores = []
     for modelo in MODELOS_GROUNDING:
         url = GEMINI_BASE_URL + "/models/" + modelo + ":generateContent"
         try:
@@ -155,39 +156,56 @@ def _buscar_mejores_opciones(
                     "tools": [{"google_search": {}}],
                     "generationConfig": {
                         "temperature": 0.1,
-                        "maxOutputTokens": 1200,
+                        "maxOutputTokens": 2048,
                     },
                 },
-                timeout=35,
+                timeout=40,
             )
             if res.status_code == 404:
+                errores.append(modelo + ": HTTP 404")
                 continue
             if res.status_code == 429:
-                ultimo_error = "HTTP 429 en " + modelo
+                errores.append(modelo + ": HTTP 429 (cuota)")
                 time.sleep(4)
                 continue
             if not res.ok:
-                ultimo_error = "HTTP " + str(res.status_code) + " en " + modelo
+                detalle = res.text[:140].replace("\n", " ")
+                errores.append(
+                    modelo + ": HTTP " + str(res.status_code) + " (" + detalle + ")"
+                )
                 continue
 
-            candidatos = res.json().get("candidates") or []
-            partes = (
-                (candidatos[0].get("content", {}).get("parts") or [])
-                if candidatos
-                else []
-            )
+            data = res.json()
+            candidatos = data.get("candidates") or []
+            if not candidatos:
+                errores.append(
+                    modelo
+                    + ": sin candidatos ("
+                    + str(data.get("promptFeedback", ""))[:100]
+                    + ")"
+                )
+                continue
+
+            partes = candidatos[0].get("content", {}).get("parts") or []
             texto = "".join(p.get("text", "") for p in partes).strip()
             limpio = re.sub(
                 r"^```(?:json)?|```$", "", texto, flags=re.MULTILINE
             ).strip()
             match = re.search(r"\{.*\}", limpio, flags=re.DOTALL)
-            if match:
-                return json.loads(match.group(0))
-        except Exception as e:
-            ultimo_error = type(e).__name__ + " en " + modelo
+            if not match:
+                muestra = (
+                    limpio[:140].replace("\n", " ") if limpio else "respuesta vacia"
+                )
+                errores.append(modelo + ": sin JSON (" + muestra + ")")
+                continue
 
+            return json.loads(match.group(0))
+        except Exception as e:
+            errores.append(modelo + ": " + type(e).__name__ + " - " + str(e)[:100])
+
+    detalle_final = " | ".join(errores) if errores else "sin detalle"
     raise RuntimeError(
-        "No se pudo completar la busqueda con Grounding (" + ultimo_error + ")."
+        "No se pudo completar la busqueda con Grounding (" + detalle_final + ")."
     )
 
 
