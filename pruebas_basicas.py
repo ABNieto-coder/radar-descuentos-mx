@@ -140,6 +140,12 @@ g_falso = se._parsear_respuesta_grounding(
 revisar(g_falso["es_oferta_real"] is False and g_falso["tienda"] == "Amazon MX", "grounding debe detectar precio inflado")
 revisar(bot._porcentaje_descuento_num({"precio": "$300", "precio_anterior": "$1,000"}) == 70, "cálculo de porcentaje real")
 
+import monetizacion_yt as myt
+ok_t, com_t, _ = myt.calcular_rentabilidad(1000, "hogar", 10)
+revisar(ok_t is True and com_t == 80.0, "calcular_rentabilidad debe aceptar oferta rentable por comisión")
+ok_f, _, _ = myt.calcular_rentabilidad(200, "tecnologia", 10)
+revisar(ok_f is False, "calcular_rentabilidad debe rechazar oferta no rentable")
+
 if fallos:
     print(f"\n{len(fallos)} prueba(s) fallaron.")
     sys.exit(1)

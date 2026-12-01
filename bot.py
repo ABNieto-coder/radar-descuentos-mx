@@ -22,6 +22,11 @@ from servicios_extra import (
     registrar_publicacion_sheet,
     validar_oferta_con_grounding,
 )
+from monetizacion_yt import (
+    calcular_rentabilidad,
+    enviar_borrador_facebook,
+    subir_youtube_short,
+)
 
 TOKEN = os.environ.get("TELEGRAM_TOKEN", "").strip()
 CANAL = "@RadarDescuentosMX247"
@@ -1125,6 +1130,14 @@ def main(solo_comentarios: bool = False):
 
     publicadas_sesion = []
     for oferta in nuevas:
+        ok_r, com_r, _ = calcular_rentabilidad(oferta.get("precio"), oferta.get("nicho"), _porcentaje_descuento_num(oferta))
+        if not ok_r:
+            print(f"Descartada por rentabilidad: {oferta.get('titulo')}")
+            guardar_publicado(oferta["guid"])
+            publicados.add(oferta["guid"])
+            continue
+        oferta["_comision_est"] = com_r
+
         if publicar_en_telegram(oferta):
             guardar_publicado(oferta["guid"])
             publicados.add(oferta["guid"])
@@ -1132,6 +1145,8 @@ def main(solo_comentarios: bool = False):
                 guardar_publicado(oferta["mlm_id"])
                 publicados.add(oferta["mlm_id"])
             publicadas_sesion.append(oferta)
+
+            enviar_borrador_facebook(oferta, oferta.get("url"), com_r)
 
             pct_real = _porcentaje_descuento_num(oferta)
             if oferta["tier"] == 1 and pct_real >= 65:
@@ -1150,9 +1165,16 @@ def main(solo_comentarios: bool = False):
 
     ig_enviados = 0
     for oferta in elegir_para_reel(publicadas_sesion, MAX_POSTS_IG_POR_EJECUCION):
+        ok_r, com_r, _ = calcular_rentabilidad(oferta.get("precio"), oferta.get("nicho"), _porcentaje_descuento_num(oferta))
+        if not ok_r:
+            print(f"Descartada para reel por rentabilidad (antes de guion/video): {oferta.get('titulo')}")
+            continue
         if publicar_reel_en_instagram(oferta):
             ig_enviados += 1
             oferta["_publico_reel"] = True
+            enviar_borrador_facebook(oferta, oferta.get("url"), com_r)
+            video_path = oferta.get("video_path") or "output.mp4"
+            subir_youtube_short(video_path, oferta.get("titulo"), oferta.get("url"), oferta.get("nicho"))
         else:
             notificar_admin(
                 "⚠️ <b>Fallo publicando Reel en Instagram</b>\n"
