@@ -146,6 +146,112 @@ revisar(ok_t is True and com_t == 80.0, "calcular_rentabilidad debe aceptar ofer
 ok_f, _, _ = myt.calcular_rentabilidad(200, "tecnologia", 10)
 revisar(ok_f is False, "calcular_rentabilidad debe rechazar oferta no rentable")
 
+# ==============================================================================
+# Pruebas Fase 2: /avisame + Deseos (offline con mocks)
+# ==============================================================================
+import os as _os
+from unittest.mock import MagicMock, patch
+
+# 1) Parseo de /avisame
+p_valido = se.parsear_comando_avisame("/avisame@RadarBot https://articulo.mercadolibre.com.mx/MLM-123456-tenis-_JM $1,299.50 MXN")
+revisar(
+    p_valido is not None and p_valido["url"].endswith("MLM-123456-tenis-_JM") and p_valido["precio_objetivo"] == 1299.5,
+    "parsear_comando_avisame debe aceptar mención, $ y comas",
+)
+revisar(
+    se.parsear_comando_avisame("/avisame https://amazon.com.mx/dp/B001 500") is None,
+    "parsear_comando_avisame debe rechazar URLs fuera de Mercado Libre MX",
+)
+revisar(
+    se.parsear_comando_avisame("/avisame https://meli.la/abc123") is None,
+    "parsear_comando_avisame debe rechazar comando sin precio",
+)
+
+
+class _FakeWorksheet:
+    def __init__(self, filas_iniciales):
+        self.filas = [list(f) for f in filas_iniciales]
+
+    def get_all_values(self):
+        return [list(f) for f in self.filas]
+
+    def append_row(self, row, value_input_option=None):
+        self.filas.append([str(x) for x in row])
+
+    def update_cell(self, row_idx, col_idx, val):
+        while len(self.filas[row_idx - 1]) < col_idx:
+            self.filas[row_idx - 1].append("")
+        self.filas[row_idx - 1][col_idx - 1] = str(val)
+
+
+class _FakeSpreadsheet:
+    def __init__(self, hojas):
+        self.hojas = hojas
+
+    def worksheet(self, nombre):
+        if nombre not in self.hojas:
+            raise KeyError(nombre)
+        return self.hojas[nombre]
+
+
+# 2) Deduplicación de deseo existente y actualización de telegram_offset
+ws_config = _FakeWorksheet([se.ENCABEZADOS_CONFIG, ["telegram_offset", "100"]])
+ws_deseos = _FakeWorksheet([
+    se.ENCABEZADOS_DESEOS,
+    ["555", "abel", "https://articulo.mercadolibre.com.mx/MLM-999-silla-_JM", "https://afil", "MLM999", "Silla", "2000", "2500", "ACTIVO", "2026-01-01", ""],
+])
+fake_sh = _FakeSpreadsheet({"Config": ws_config, "Deseos": ws_deseos})
+
+fake_updates = {
+    "ok": True,
+    "result": [
+        {
+            "update_id": 105,
+            "message": {
+                "chat": {"id": 555},
+                "from": {"username": "abel"},
+                "text": "/avisame https://articulo.mercadolibre.com.mx/MLM-999-silla-_JM $1,800",
+            },
+        }
+    ],
+}
+
+with patch.dict(_os.environ, {"TELEGRAM_TOKEN": "fake_token"}), \
+     patch.object(se.requests, "get", return_value=MagicMock(ok=True, json=lambda: fake_updates)), \
+     patch.object(se.requests, "post", return_value=MagicMock(ok=True, json=lambda: {"ok": True})):
+    proc = se.procesar_comandos_avisame(
+        fake_sh,
+        lambda u: {"url": u, "mlm_id": "MLM999", "titulo": "Silla", "precio_actual": 2500},
+        bot.blindar_link_afiliado,
+        bot.mlm_desde_url,
+    )
+
+revisar(proc == 1, "procesar_comandos_avisame debe procesar 1 comando deduplicado")
+revisar(len(ws_deseos.filas) == 2, "no debe duplicar fila existente en Deseos")
+revisar(ws_deseos.filas[1][6] == "1800", "debe actualizar precio_objetivo del deseo existente")
+revisar(ws_config.filas[1][1] == "105", "debe actualizar telegram_offset en Config")
+
+# 3) Disparo de alerta cuando precio_actual <= precio_objetivo y no disparo cuando es mayor
+ws_deseos_rev = _FakeWorksheet([
+    se.ENCABEZADOS_DESEOS,
+    ["555", "abel", "https://articulo.mercadolibre.com.mx/MLM-111-mouse-_JM", "", "MLM111", "Mouse", "500", "600", "ACTIVO", "2026-01-01", ""],
+    ["555", "abel", "https://articulo.mercadolibre.com.mx/MLM-222-teclado-_JM", "", "MLM222", "Teclado", "800", "900", "ACTIVO", "2026-01-01", ""],
+])
+fake_sh_rev = _FakeSpreadsheet({"Deseos": ws_deseos_rev})
+
+def _fake_extractor(url):
+    if "MLM-111" in url:
+        return {"url": url, "mlm_id": "MLM111", "titulo": "Mouse Gamer", "precio_actual": 450}
+    return {"url": url, "mlm_id": "MLM222", "titulo": "Teclado Mecánico", "precio_actual": 950}
+
+with patch.dict(_os.environ, {"TELEGRAM_TOKEN": "fake_token"}), \
+     patch.object(se.requests, "post", return_value=MagicMock(ok=True, json=lambda: {"ok": True})) as mock_post:
+    notif = se.revisar_deseos_activos(fake_sh_rev, _fake_extractor, bot.blindar_link_afiliado)
+
+revisar(notif == 1 and mock_post.call_count == 1, "solo debe notificar el producto que bajó al precio objetivo")
+revisar(ws_deseos_rev.filas[1][8] == "NOTIFICADO", "el deseo notificado debe cambiar a estado NOTIFICADO")
+revisar(ws_deseos_rev.filas[2][8] == "ACTIVO", "el deseo con precio mayor debe seguir ACTIVO")
+
 if fallos:
     print(f"\n{len(fallos)} prueba(s) fallaron.")
     sys.exit(1)

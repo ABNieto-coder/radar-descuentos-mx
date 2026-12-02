@@ -21,6 +21,7 @@ from servicios_extra import (
     evaluar_historial_precio_ml,
     registrar_publicacion_sheet,
     validar_oferta_con_grounding,
+    ejecutar_fase2_deseos,
 )
 from monetizacion_yt import (
     calcular_rentabilidad,
@@ -1186,11 +1187,38 @@ def main(solo_comentarios: bool = False):
         registrar_publicacion_sheet(oferta, publico_reel=bool(oferta.get("_publico_reel")))
 
     respuestas_ig = responder_comentarios_pendientes()
+    resumen_deseos = ejecutar_fase2_deseos(
+        _extraer_datos_producto_ml,
+        blindar_link_afiliado,
+        mlm_desde_url,
+    )
 
     print(
         f"Ejecución terminada. Telegram: {len(publicadas_sesion)} (Listados: {listados}) | "
-        f"Instagram Reels: {ig_enviados} | Respuestas comentarios: {respuestas_ig}"
+        f"Instagram Reels: {ig_enviados} | Respuestas comentarios: {respuestas_ig} | "
+        f"Deseos: +{resumen_deseos.get('comandos', 0)} / {resumen_deseos.get('notificados', 0)} alertas"
     )
+
+
+def _extraer_datos_producto_ml(url: str) -> dict:
+    """Extrae título, MLM_ID y precio actual de una URL de Mercado Libre MX para Fase 2."""
+    url_limpia = desempaquetar_url(url) or url
+    mlm_id = mlm_desde_url(url_limpia)
+    oferta = enriquecer_oferta_con_ml(
+        {
+            "tier": 1,
+            "url": url_limpia,
+            "mlm_id": mlm_id,
+            "titulo": "",
+            "precio": "",
+        }
+    )
+    return {
+        "url": url_limpia,
+        "mlm_id": mlm_id or oferta.get("mlm_id") or "",
+        "titulo": oferta.get("titulo") or "",
+        "precio_actual": _a_pesos(oferta.get("precio")),
+    }
 
 
 if __name__ == "__main__":

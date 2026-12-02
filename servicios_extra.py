@@ -204,3 +204,349 @@ def validar_oferta_con_grounding(titulo: str, precio_ml: int) -> dict:
         print(f"[GROUNDING] Aviso validando precio web (se deja pasar): {type(e).__name__}")
         return defecto
 
+
+# ==============================================================================
+# FASE 2: /avisame + Lista de Deseos en Google Sheets
+# ==============================================================================
+
+ENCABEZADOS_DESEOS = [
+    "chat_id",
+    "usuario",
+    "url_original",
+    "url_afiliado",
+    "mlm_id",
+    "titulo",
+    "precio_objetivo",
+    "ultimo_precio",
+    "estado",
+    "fecha_creacion",
+    "fecha_notificacion",
+]
+ENCABEZADOS_CONFIG = ["clave", "valor"]
+MAX_DESEOS_POR_USUARIO = 15
+MAX_EVALUACIONES_DESEOS = 40
+
+_CHARS_INVISIBLES = re.compile(r"[\u200b\u200c\u200d\ufeff\xa0]")
+_PATRON_AVISAME = re.compile(r"^/avisame(?:@[A-Za-z0-9_]+)?(?:\s+|$)", re.IGNORECASE)
+_PATRON_URL = re.compile(r"(https?://\S+)", re.IGNORECASE)
+_PATRON_PRECIO = re.compile(r"\$?\s*(\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?")
+
+
+def _limpiar_texto_entrada(texto: str) -> str:
+    limpio = _CHARS_INVISIBLES.sub(" ", texto or "")
+    return re.sub(r"\s+", " ", limpio).strip()
+
+
+def _es_url_mercadolibre_mx(url: str) -> bool:
+    try:
+        from urllib.parse import urlparse
+
+        host = (urlparse(url).netloc or "").lower().split(":")[0]
+        return (
+            host == "mercadolibre.com.mx"
+            or host.endswith(".mercadolibre.com.mx")
+            or host == "meli.la"
+        )
+    except Exception:
+        return False
+
+
+def parsear_comando_avisame(texto: str):
+    """Parsea `/avisame <url> <precio_objetivo>` tolerando menciones, comas y `$`."""
+    limpio = _limpiar_texto_entrada(texto)
+    if not _PATRON_AVISAME.match(limpio):
+        return None
+
+    resto = _PATRON_AVISAME.sub("", limpio, count=1).strip()
+    m_url = _PATRON_URL.search(resto)
+    if not m_url:
+        return None
+
+    url = m_url.group(1).strip()
+    if not _es_url_mercadolibre_mx(url):
+        return None
+
+    texto_precio = (resto[:m_url.start()] + " " + resto[m_url.end():]).strip()
+    m_precio = _PATRON_PRECIO.search(texto_precio)
+    if not m_precio:
+        return None
+
+    try:
+        precio_num = float(m_precio.group(0).replace("$", "").replace(",", "").strip())
+    except ValueError:
+        return None
+
+    if precio_num <= 0:
+        return None
+
+    precio_objetivo = int(round(precio_num)) if precio_num.is_integer() else round(precio_num, 2)
+    return {"url": url, "precio_objetivo": precio_objetivo}
+
+
+def enviar_mensaje_telegram(chat_id: str, texto: str, disable_preview: bool = False) -> bool:
+    """Envía un mensaje directo por Telegram al chat_id indicado."""
+    token = os.environ.get("TELEGRAM_TOKEN", "").strip()
+    if not token or not chat_id or not texto:
+        return False
+
+    try:
+        r = requests.post(
+            f"https://api.telegram.org/bot{token}/sendMessage",
+            json={
+                "chat_id": str(chat_id),
+                "text": texto[:3900],
+                "parse_mode": "HTML",
+                "disable_web_page_preview": disable_preview,
+            },
+            timeout=15,
+        )
+        return bool(r.ok and r.json().get("ok"))
+    except Exception as e:
+        print(f"[DESEOS] Aviso enviando mensaje Telegram: {type(e).__name__}")
+        return False
+
+
+def _leer_config_valor(sh, clave: str, defecto: str = "") -> str:
+    ws = _asegurar_hoja(sh, "Config", ENCABEZADOS_CONFIG)
+    filas = ws.get_all_values()
+    for fila in filas[1:]:
+        if len(fila) >= 2 and fila[0].strip() == clave:
+            return fila[1].strip()
+    return defecto
+
+
+def _guardar_config_valor(sh, clave: str, valor: str) -> None:
+    ws = _asegurar_hoja(sh, "Config", ENCABEZADOS_CONFIG)
+    filas = ws.get_all_values()
+    for idx, fila in enumerate(filas[1:], start=2):
+        if len(fila) >= 1 and fila[0].strip() == clave:
+            ws.update_cell(idx, 2, str(valor))
+            return
+    ws.append_row([clave, str(valor)], value_input_option="USER_ENTERED")
+
+
+def _idx_columna(encabezados: list) -> dict:
+    return {col.strip(): i for i, col in enumerate(encabezados)}
+
+
+def procesar_comandos_avisame(sh, extraer_datos_fn, blindar_url_fn, extraer_mlm_fn) -> int:
+    """Lee nuevos comandos `/avisame` de Telegram y actualiza la pestaña `Deseos`."""
+    token = os.environ.get("TELEGRAM_TOKEN", "").strip()
+    if not token or not sh:
+        return 0
+
+    offset_str = _leer_config_valor(sh, "telegram_offset", "0")
+    params = {"timeout": 5, "allowed_updates": json.dumps(["message"])}
+    if offset_str.isdigit() and int(offset_str) > 0:
+        params["offset"] = int(offset_str) + 1
+
+    try:
+        resp = requests.get(
+            f"https://api.telegram.org/bot{token}/getUpdates",
+            params=params,
+            timeout=12,
+        )
+        if not resp.ok:
+            print(f"[DESEOS] Aviso getUpdates HTTP {resp.status_code}")
+            return 0
+        data = resp.json()
+        if not data.get("ok"):
+            return 0
+    except Exception as e:
+        print(f"[DESEOS] Aviso consultando getUpdates: {type(e).__name__}")
+        return 0
+
+    updates = data.get("result") or []
+    if not updates:
+        return 0
+
+    ws_deseos = _asegurar_hoja(sh, "Deseos", ENCABEZADOS_DESEOS)
+    filas = ws_deseos.get_all_values()
+    enc = filas[0] if filas else ENCABEZADOS_DESEOS
+    col = _idx_columna(enc)
+
+    max_update_id = int(offset_str) if offset_str.isdigit() else 0
+    procesados = 0
+    ahora_iso = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+
+    for upd in updates:
+        upd_id = upd.get("update_id")
+        if isinstance(upd_id, int) and upd_id > max_update_id:
+            max_update_id = upd_id
+
+        msg = upd.get("message") or {}
+        texto = msg.get("text") or ""
+        chat = msg.get("chat") or {}
+        chat_id = str(chat.get("id") or "").strip()
+        if not chat_id or not _PATRON_AVISAME.match(_limpiar_texto_entrada(texto)):
+            continue
+
+        remitente = msg.get("from") or {}
+        usuario = (remitente.get("username") or remitente.get("first_name") or chat_id).strip()
+
+        parsed = parsear_comando_avisame(texto)
+        if not parsed:
+            enviar_mensaje_telegram(
+                chat_id,
+                "Uso: <code>/avisame &lt;url_mercadolibre&gt; &lt;precio_objetivo&gt;</code>\n"
+                "Ejemplo: <code>/avisame https://articulo.mercadolibre.com.mx/MLM-123456-producto 1299</code>",
+                disable_preview=True,
+            )
+            continue
+
+        url_orig = parsed["url"]
+        precio_obj = parsed["precio_objetivo"]
+        mlm_id = (extraer_mlm_fn(url_orig) or "").strip().upper()
+
+        # Buscar duplicado activo o contar activos del usuario
+        fila_dup_idx = None
+        activos_usuario = 0
+        for idx, fila in enumerate(filas[1:], start=2):
+            f_chat = fila[col["chat_id"]].strip() if len(fila) > col["chat_id"] else ""
+            f_estado = fila[col["estado"]].strip().upper() if len(fila) > col["estado"] else ""
+            if f_chat != chat_id or f_estado != "ACTIVO":
+                continue
+            activos_usuario += 1
+            f_url = fila[col["url_original"]].strip() if len(fila) > col["url_original"] else ""
+            f_mlm = fila[col["mlm_id"]].strip().upper() if len(fila) > col["mlm_id"] else ""
+            if f_url == url_orig or (mlm_id and f_mlm == mlm_id):
+                fila_dup_idx = idx
+
+        if fila_dup_idx is not None:
+            ws_deseos.update_cell(fila_dup_idx, col["precio_objetivo"] + 1, precio_obj)
+            enviar_mensaje_telegram(
+                chat_id,
+                f"✅ Actualicé tu alerta para este producto a <b>${precio_obj:,} MXN</b>.",
+                disable_preview=True,
+            )
+            procesados += 1
+            continue
+
+        if activos_usuario >= MAX_DESEOS_POR_USUARIO:
+            enviar_mensaje_telegram(
+                chat_id,
+                f"⚠️ Alcanzaste el límite de {MAX_DESEOS_POR_USUARIO} deseos activos.",
+                disable_preview=True,
+            )
+            continue
+
+        info = {}
+        try:
+            info = extraer_datos_fn(url_orig) or {}
+        except Exception:
+            info = {}
+
+        mlm_final = (info.get("mlm_id") or mlm_id or "").strip().upper()
+        titulo = (info.get("titulo") or "Producto de Mercado Libre")[:140]
+        ultimo_precio = info.get("precio_actual") or 0
+        url_afiliado = blindar_url_fn(info.get("url") or url_orig) or url_orig
+
+        nueva_fila = [
+            chat_id,
+            usuario,
+            url_orig,
+            url_afiliado,
+            mlm_final,
+            titulo,
+            precio_obj,
+            ultimo_precio,
+            "ACTIVO",
+            ahora_iso,
+            "",
+        ]
+        ws_deseos.append_row(nueva_fila, value_input_option="USER_ENTERED")
+        filas.append([str(x) for x in nueva_fila])
+        enviar_mensaje_telegram(
+            chat_id,
+            f"🔔 ¡Listo! Te avisaré cuando <b>{titulo}</b> baje a <b>${precio_obj:,} MXN</b> o menos.",
+            disable_preview=True,
+        )
+        procesados += 1
+
+    if max_update_id > (int(offset_str) if offset_str.isdigit() else 0):
+        _guardar_config_valor(sh, "telegram_offset", str(max_update_id))
+
+    return procesados
+
+
+def revisar_deseos_activos(sh, extraer_datos_fn, blindar_url_fn) -> int:
+    """Revisa deseos en estado ACTIVO y notifica por Telegram si alcanzan el precio objetivo."""
+    if not sh:
+        return 0
+
+    ws_deseos = _asegurar_hoja(sh, "Deseos", ENCABEZADOS_DESEOS)
+    filas = ws_deseos.get_all_values()
+    if len(filas) <= 1:
+        return 0
+
+    col = _idx_columna(filas[0])
+    evaluados = 0
+    notificados = 0
+    ahora_iso = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+
+    for idx, fila in enumerate(filas[1:], start=2):
+        if evaluados >= MAX_EVALUACIONES_DESEOS:
+            break
+
+        estado = fila[col["estado"]].strip().upper() if len(fila) > col["estado"] else ""
+        if estado != "ACTIVO":
+            continue
+
+        chat_id = fila[col["chat_id"]].strip() if len(fila) > col["chat_id"] else ""
+        url_orig = fila[col["url_original"]].strip() if len(fila) > col["url_original"] else ""
+        url_afil = fila[col["url_afiliado"]].strip() if len(fila) > col["url_afiliado"] else ""
+        titulo = fila[col["titulo"]].strip() if len(fila) > col["titulo"] else "Producto"
+        try:
+            precio_obj = float(fila[col["precio_objetivo"]])
+        except (ValueError, IndexError):
+            continue
+
+        if not chat_id or not url_orig or precio_obj <= 0:
+            continue
+
+        evaluados += 1
+        try:
+            datos = extraer_datos_fn(url_orig) or {}
+            precio_actual = float(datos.get("precio_actual") or 0)
+        except Exception as e:
+            print(f"[DESEOS] Aviso consultando precio ({url_orig[:50]}): {type(e).__name__}")
+            continue
+
+        if precio_actual <= 0:
+            print(f"[DESEOS] Precio no disponible/bloqueado para {url_orig[:50]}, se omite.")
+            continue
+
+        precio_actual_int = int(round(precio_actual)) if precio_actual.is_integer() else round(precio_actual, 2)
+        ws_deseos.update_cell(idx, col["ultimo_precio"] + 1, precio_actual_int)
+
+        if 0 < precio_actual <= precio_obj:
+            link_final = blindar_url_fn(datos.get("url") or url_orig) or url_afil or url_orig
+            titulo_final = (datos.get("titulo") or titulo)[:140]
+            msg = (
+                f"🚨 <b>¡Bajó de precio tu producto deseado!</b>\n\n"
+                f"📦 {titulo_final}\n"
+                f"💰 Precio actual: <b>${precio_actual_int:,} MXN</b>\n"
+                f"🎯 Tu objetivo: ${precio_obj:,} MXN\n\n"
+                f"👉 <a href=\"{link_final}\">Ver oferta en Mercado Libre</a>"
+            )
+            if enviar_mensaje_telegram(chat_id, msg, disable_preview=False):
+                ws_deseos.update_cell(idx, col["estado"] + 1, "NOTIFICADO")
+                ws_deseos.update_cell(idx, col["fecha_notificacion"] + 1, ahora_iso)
+                notificados += 1
+
+    return notificados
+
+
+def ejecutar_fase2_deseos(extraer_datos_fn, blindar_url_fn, extraer_mlm_fn) -> dict:
+    """Orquestador aislado de Fase 2 para no afectar el flujo principal si algo falla."""
+    resumen = {"comandos": 0, "notificados": 0}
+    try:
+        sh = _obtener_cliente_sheets()
+        if not sh:
+            return resumen
+        resumen["comandos"] = procesar_comandos_avisame(sh, extraer_datos_fn, blindar_url_fn, extraer_mlm_fn)
+        resumen["notificados"] = revisar_deseos_activos(sh, extraer_datos_fn, blindar_url_fn)
+    except Exception as e:
+        print(f"[DESEOS] Error aislado en Fase 2: {type(e).__name__}: {e}")
+    return resumen
+
