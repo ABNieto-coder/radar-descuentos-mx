@@ -31,7 +31,7 @@ jobs:
 
       - name: Revisar sintaxis
         run: |
-          python -m py_compile bot.py reel_publisher.py servicios_extra.py
+          python -m py_compile bot.py reel_publisher.py servicios_extra.py filtro_real.py
 
       - name: Responder comentarios y enviar DM
         env:

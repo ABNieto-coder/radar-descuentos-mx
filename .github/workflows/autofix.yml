@@ -95,7 +95,7 @@ jobs:
             echo "hay_cambios=false" >> $GITHUB_OUTPUT
             exit 0
           fi
-          python -m py_compile bot.py reel_publisher.py servicios_extra.py
+          python -m py_compile bot.py reel_publisher.py servicios_extra.py filtro_real.py
           python pruebas_basicas.py
           echo "hay_cambios=true" >> $GITHUB_OUTPUT
 
