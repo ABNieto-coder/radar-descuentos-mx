@@ -194,8 +194,7 @@ def respuesta_para_comentario(comentario, video=None, mapeo=None):
         return None
     url = url_oferta_segura(video or {}, mapeo)
     if url:
-        return (f"¡Hola! Aquí está el link de la oferta: {blindar_link_afiliado(url)} "
-                "(enlace de afiliado) 🙌")
+        return f"¡Hola! Aquí está el link directo: {blindar_link_afiliado(url)}"
     return RESPUESTA_SIN_MAPEO
 
 
