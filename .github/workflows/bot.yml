@@ -36,7 +36,7 @@ jobs:
 
       - name: Revisar sintaxis y pruebas rápidas
         run: |
-          python -m py_compile bot.py reel_publisher.py servicios_extra.py filtro_real.py
+          python -m py_compile bot.py reel_publisher.py servicios_extra.py filtro_real.py tiktok_comentarios.py
           python pruebas_basicas.py
 
       - name: Ejecutar radar de ofertas
