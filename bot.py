@@ -1089,7 +1089,14 @@ def _publicaciones_recientes():
 def main(solo_comentarios: bool = False):
     if solo_comentarios:
         respuestas_ig = responder_comentarios_pendientes()
-        print(f"Revisión rápida terminada. Respuestas comentarios: {respuestas_ig}")
+        respuestas_tt = 0
+        try:
+            from tiktok_comentarios import responder_comentarios_tiktok
+            respuestas_tt = responder_comentarios_tiktok()
+        except Exception as e:  # TikTok nunca debe romper Instagram
+            print(f"[TIKTOK] Aviso: {e}")
+        print(f"Revisión rápida terminada. Respuestas comentarios: "
+              f"Instagram {respuestas_ig} | TikTok {respuestas_tt}")
         return
 
     # Puerta editorial: horario 09-21 MX, máx 4/día, separación 3h.

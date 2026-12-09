@@ -321,6 +321,92 @@ revisar(15 <= sum(_durs) <= 30, "duración total del reel entre 15 y 30s")
 revisar("Comenta" in guion["beats"][2] and "link" in guion["beats"][2].lower(),
         "cierre con CTA palabra clave")
 
+# TikTok API for Business: mocks offline, sin red ni credenciales reales
+import json as _json
+import os as _os
+import tempfile as _tempfile
+import tiktok_comentarios as tt
+
+_video = {"item_id": "7717055122014047509", "caption": "JBL A $499"}
+_mapeo = {"7717055122014047509": {
+    "url": "https://www.mercadolibre.com.mx/x/p/MLM44194417?matt_word=otro",
+    "palabra_clave": "JBL"}}
+_r = tt.respuesta_para_comentario({"text": "JBL", "username": "aquel.arturo"}, _video, _mapeo)
+revisar(_r and "matt_word=charlysource" in _r and "matt_word=otro" not in _r,
+        "TikTok palabra clave con mapeo debe dar link blindado")
+_r2 = tt.respuesta_para_comentario({"text": "link porfa", "username": "x"}, _video, {})
+revisar(_r2 == tt.RESPUESTA_SIN_MAPEO, "TikTok sin mapeo dirige a Instagram/Telegram")
+revisar(tt.respuesta_para_comentario({"text": "BORRAR", "username": "x"}, _video, {}),
+        "TikTok BORRAR responde breve")
+revisar(tt.respuesta_para_comentario({"text": "TARDE", "username": "x"}, _video, {}),
+        "TikTok TARDE responde breve")
+revisar(tt.respuesta_para_comentario(
+    {"text": "JBL", "username": "radardescuentosmx247", "owner": True}, _video, _mapeo) is None,
+    "TikTok ignora comentarios propios")
+revisar(tt.respuesta_para_comentario(
+    {"text": "gana dinero https://spam.example", "username": "x"}, _video, _mapeo) is None,
+    "TikTok ignora spam")
+revisar(tt.respuesta_para_comentario(
+    {"text": "qué bonito video, gracias", "username": "x"}, _video, _mapeo) is None,
+    "TikTok no responde comentarios sin palabra clave/link")
+
+
+class _Resp:
+    status_code = 200
+    def __init__(self, data): self._data = data
+    def json(self): return {"code": 0, "message": "OK", "data": self._data}
+
+
+class _SesionFalsa:
+    def __init__(self): self.posts = []
+    def get(self, url, headers=None, params=None, timeout=None):
+        revisar(headers.get("Access-Token") == "token-falso", "TikTok header Access-Token")
+        if url.endswith("/business/video/list/"):
+            return _Resp({"videos": [_video], "has_more": False})
+        return _Resp({"comments": [
+            {"comment_id": "c1", "text": "JBL", "username": "aquel.arturo", "status": "PUBLIC"},
+            {"comment_id": "c2", "text": "JBL", "username": "radardescuentosmx247",
+             "owner": True, "status": "PUBLIC"},
+        ], "has_more": False})
+    def post(self, url, headers=None, json=None, timeout=None):
+        self.posts.append((url, json))
+        return _Resp({"comment_id": "r1"})
+
+
+_sesion = _SesionFalsa()
+_cliente = tt.TikTokBusinessClient("token-falso", "biz-falso", session=_sesion)
+with _tempfile.TemporaryDirectory() as _tmp:
+    _dedup = _os.path.join(_tmp, "dedup.txt")
+    _mapa = _os.path.join(_tmp, "mapa.json")
+    with open(_mapa, "w", encoding="utf-8") as _f:
+        _json.dump(_mapeo, _f)
+    revisar(tt.responder_comentarios_tiktok(
+        cliente=_cliente, ruta_dedup=_dedup, ruta_mapeo=_mapa) == 1,
+        "TikTok mock responde 1 comentario")
+    revisar(len(_sesion.posts) == 1 and
+            _sesion.posts[0][0].endswith("/business/comment/reply/create/") and
+            "matt_word=charlysource" in _sesion.posts[0][1]["text"],
+        "TikTok mock POST reply con link blindado")
+    revisar(tt.responder_comentarios_tiktok(
+        cliente=_cliente, ruta_dedup=_dedup, ruta_mapeo=_mapa) == 0,
+        "TikTok dedup evita duplicar")
+revisar(tt.responder_comentarios_tiktok(env={}) == 0,
+        "TikTok sin secretos no hace nada")
+
+# Dibujo vectorial por categoría (sin foto ML): se adapta al producto
+for _titulo, _cat in [
+    ("Audífonos JBL Tune 510 Premium negro", "audifonos"),
+    ("Micrófono vocal Shure SV200", "microfono"),
+    ("Terminal Point Smart 2 Mercado Pago", "terminal"),
+    ("Celular Samsung Galaxy S24", "celular"),
+    ("Smart TV 55 pulgadas", "tv"),
+    ("Perfume importado 100 ml", "belleza"),
+    ("Tenis adidas running", "tenis"),
+    ("Producto sin categoria conocida xyz", "producto"),
+]:
+    revisar(rp._categoria_dibujo_producto(_titulo) == _cat,
+            f"categoria dibujo '{_titulo}' debía ser {_cat}")
+
 if fallos:
     print(f"\n{len(fallos)} prueba(s) fallaron.")
     sys.exit(1)

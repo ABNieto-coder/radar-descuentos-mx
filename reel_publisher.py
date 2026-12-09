@@ -832,27 +832,30 @@ def construir_guion(d: dict, gancho: dict) -> dict:
     return {"beats": beats, "voz": " ".join(beats)}
 
 
+# --- Plantilla visual Milo (consistencia con los reels de Milo) ---
+# Fondo azul marino punteado, badge amarillo, hook blanco + precio amarillo
+# gigante, círculo teal con el producto, tarjeta blanca de prueba de precio,
+# subtítulo en píldora negra y barra de progreso amarilla. Layout fijo en las
+# 3 escenas; solo cambia el subtítulo del beat (igual que Milo).
+MILO_FONDO = (7, 18, 38)
+MILO_PUNTO = (38, 55, 82)
+MILO_AMARILLO = (250, 204, 21)
+MILO_CIRCULO = (11, 42, 68)
+MILO_CYAN = (0, 191, 255)
+MILO_NAVY = (7, 18, 38)
+MILO_GRIS = (100, 116, 139)
+MILO_ROJO = (220, 38, 38)
+MILO_VERDE = (22, 163, 74)
+MILO_RESALTE = (254, 240, 138)
+
+
 def _crear_fondo_editorial(ancho: int, alto: int) -> Image.Image:
-    base = Image.new("RGB", (ancho, alto), (10, 14, 22))
+    base = Image.new("RGB", (ancho, alto), MILO_FONDO)
     draw = ImageDraw.Draw(base)
-
-    top_rgb = (10, 14, 22)
-    bot_rgb = (17, 24, 39)
-    for y in range(alto):
-        t = y / max(1, alto - 1)
-        r = int(top_rgb[0] + (bot_rgb[0] - top_rgb[0]) * t)
-        g = int(top_rgb[1] + (bot_rgb[1] - top_rgb[1]) * t)
-        b = int(top_rgb[2] + (bot_rgb[2] - top_rgb[2]) * t)
-        draw.line([(0, y), (ancho, y)], fill=(r, g, b))
-
-    glow = Image.new("RGBA", (ancho, alto), (0, 0, 0, 0))
-    gdraw = ImageDraw.Draw(glow)
-    gdraw.ellipse([-120, 240, 580, 940], fill=(0, 255, 65, 20))
-    gdraw.ellipse([500, 950, 1200, 1650], fill=(56, 189, 248, 24))
-    glow = glow.filter(ImageFilter.GaussianBlur(150))
-
-    compuesta = Image.alpha_composite(base.convert("RGBA"), glow)
-    return compuesta.convert("RGB")
+    for y in range(40, alto, 72):
+        for x in range(40, ancho, 72):
+            draw.ellipse([x - 3, y - 3, x + 3, y + 3], fill=MILO_PUNTO)
+    return base
 
 
 def _encuadrar_producto_grande(img: Image.Image, box_w: int, box_h: int) -> Image.Image:
@@ -860,7 +863,6 @@ def _encuadrar_producto_grande(img: Image.Image, box_w: int, box_h: int) -> Imag
     rgb = rgba.convert("RGB")
     w, h = rgb.size
     px = rgb.load()
-
     esquinas = [px[0, 0], px[w - 1, 0], px[0, h - 1], px[w - 1, h - 1]]
     fondo_blanco = sum(1 for r, g, b in esquinas if r > 246 and g > 246 and b > 246) == 4
     if fondo_blanco:
@@ -869,28 +871,18 @@ def _encuadrar_producto_grande(img: Image.Image, box_w: int, box_h: int) -> Imag
             for x in range(0, w, 2):
                 r, g, b = px[x, y]
                 if not (r > 246 and g > 246 and b > 246):
-                    left = min(left, x)
-                    top = min(top, y)
-                    right = max(right, x)
-                    bottom = max(bottom, y)
+                    left, top = min(left, x), min(top, y)
+                    right, bottom = max(right, x), max(bottom, y)
         if (right - left) >= 60 and (bottom - top) >= 60:
             pad_x = max(10, int((right - left) * 0.05))
             pad_y = max(10, int((bottom - top) * 0.05))
-            rgba = rgba.crop((
-                max(0, left - pad_x),
-                max(0, top - pad_y),
-                min(w, right + pad_x),
-                min(h, bottom + pad_y),
-            ))
-
-    target_w = int(box_w * 0.92)
-    target_h = int(box_h * 0.92)
-    escala = min(target_w / max(1, rgba.width), target_h / max(1, rgba.height))
-    nuevo_w = max(1, int(rgba.width * escala))
-    nuevo_h = max(1, int(rgba.height * escala))
-
-    redimensionada = rgba.resize((nuevo_w, nuevo_h), Image.Resampling.LANCZOS)
-    rgb_sharp = redimensionada.convert("RGB").filter(ImageFilter.UnsharpMask(radius=1.2, percent=110, threshold=3))
+            rgba = rgba.crop((max(0, left - pad_x), max(0, top - pad_y),
+                              min(w, right + pad_x), min(h, bottom + pad_y)))
+    escala = min(box_w / max(1, rgba.width), box_h / max(1, rgba.height))
+    nuevo = (max(1, int(rgba.width * escala)), max(1, int(rgba.height * escala)))
+    redimensionada = rgba.resize(nuevo, Image.Resampling.LANCZOS)
+    rgb_sharp = redimensionada.convert("RGB").filter(
+        ImageFilter.UnsharpMask(radius=1.2, percent=110, threshold=3))
     resultado = rgb_sharp.convert("RGBA")
     resultado.putalpha(redimensionada.getchannel("A"))
     return resultado
@@ -926,36 +918,208 @@ def _envolver_texto(draw, texto: str, fuente, max_w: int, max_lineas: int) -> li
 def _lienzo():
     canvas = _crear_fondo_editorial(ANCHO, ALTO)
     draw = ImageDraw.Draw(canvas)
-    f_marca = cargar_fuente(FONT_BOLD_PATHS, 24)
-    draw.text((CENTRO_X, 275), ">_ RADAR DE DESCUENTOS MX", fill=(148, 163, 184), font=f_marca, anchor="mm")
+    draw.rounded_rectangle([240, 70, 840, 142], radius=36, fill=MILO_AMARILLO)
+    f_badge = cargar_fuente(FONT_BOLD_PATHS, 34)
+    draw.text((540, 106), "RADAR DE DESCUENTOS", fill=MILO_NAVY, font=f_badge, anchor="mm")
     return canvas
 
 
+def _categoria_dibujo_producto(titulo: str) -> str:
+    """Categoría visual según el producto (nunca siempre audífonos)."""
+    t = (titulo or "").lower()
+    for a, b in (("á", "a"), ("é", "e"), ("í", "i"), ("ó", "o"), ("ú", "u"), ("ñ", "n")):
+        t = t.replace(a, b)
+    reglas = [
+        ("audifonos", ("audifono", "auricular", "headphone", "earbuds", "buds", "jbl tune")),
+        ("microfono", ("microfono", "mic ", "shure")),
+        ("terminal", ("terminal point", "terminal de pago", "lector de tarjetas", "point smart")),
+        ("celular", ("celular", "smartphone", "iphone", "telefono movil", "moto g", "galaxy s")),
+        ("tv", ("television", "smart tv", "pantalla tv", "monitor")),
+        ("laptop", ("laptop", "notebook", "macbook", "computadora portatil")),
+        ("bocina", ("bocina", "parlante", "altavoz", "speaker")),
+        ("reloj", ("smartwatch", "reloj inteligente", "apple watch")),
+        ("belleza", ("perfume", "serum", "crema", "shampoo", "protector solar", "bloqueador",
+                     "maquillaje", "labial", "lumea", "depiladora")),
+        ("tenis", ("tenis", "zapatilla", "zapato", "sneaker", "calzado")),
+        ("mochila", ("mochila", "backpack", "bolsa", "cartera")),
+        ("cocina", ("freidora", "licuadora", "sarten", "olla", "cafetera", "horno", "cocina",
+                    "aspiradora", "calefactor")),
+        ("colchon", ("colchon", "mattress", "almohada")),
+        ("juguete", ("juguete", "hot wheels", "lego", "muneca", "peluche")),
+        ("cargador", ("cargador", "power bank", "bateria externa", "cable usb")),
+        ("control", ("control inalambrico", "gamepad", "joystick", "consola", "playstation", "xbox")),
+        ("camara", ("camara", "gopro", "webcam")),
+        ("ropa", ("sudadera", "playera", "camiseta", "pantalon", "chamarra", "vestido")),
+    ]
+    for categoria, claves in reglas:
+        if any(c in t for c in claves):
+            return categoria
+    return "producto"
+
+
+def _dibujo_producto_categoria(draw, cx: int, cy: int, titulo: str):
+    """Dibujo vectorial estilo Milo según el producto, cuando no hay foto ML.
+
+    Mismo lenguaje visual que los reels de Milo: formas simples gruesas,
+    blanco + cyan sobre el círculo azul oscuro. Offline, sin credenciales.
+    """
+    cat = _categoria_dibujo_producto(titulo)
+    blanco, cyan, navy, amarillo = (255, 255, 255), MILO_CYAN, MILO_NAVY, MILO_AMARILLO
+    if cat == "audifonos":
+        # Diadema blanca gruesa en arco + copas cyan borde blanco, interior navy.
+        draw.arc([cx - 205, cy - 245, cx + 205, cy + 155], start=180, end=360,
+                 fill=blanco, width=42)
+        for x in (cx - 205, cx + 115):
+            draw.rounded_rectangle([x, cy - 55, x + 90, cy + 205], radius=45,
+                                   fill=cyan, outline=blanco, width=12)
+            draw.rounded_rectangle([x + 22, cy - 18, x + 68, cy + 168], radius=23, fill=navy)
+    elif cat == "microfono":
+        draw.rounded_rectangle([cx - 85, cy - 250, cx + 85, cy + 30], radius=85,
+                               fill=cyan, outline=blanco, width=12)
+        for y in range(cy - 205, cy - 10, 42):
+            draw.line([(cx - 58, y), (cx + 58, y)], fill=navy, width=10)
+        draw.rectangle([cx - 28, cy + 30, cx + 28, cy + 185], fill=blanco)
+        draw.arc([cx - 155, cy - 40, cx + 155, cy + 230], start=20, end=160,
+                 fill=blanco, width=24)
+        draw.line([(cx, cy + 185), (cx, cy + 240)], fill=blanco, width=24)
+        draw.line([(cx - 110, cy + 245), (cx + 110, cy + 245)], fill=blanco, width=24)
+    elif cat == "terminal":
+        draw.rounded_rectangle([cx - 145, cy - 250, cx + 145, cy + 250], radius=42,
+                               fill=blanco, outline=cyan, width=12)
+        draw.rounded_rectangle([cx - 105, cy - 205, cx + 105, cy - 35], radius=24, fill=cyan)
+        draw.text((cx, cy - 120), "$", fill=navy,
+                  font=cargar_fuente(FONT_BOLD_PATHS, 105), anchor="mm")
+        for fila in range(3):
+            for col in range(3):
+                x, y = cx - 72 + col * 72, cy + 35 + fila * 62
+                draw.ellipse([x - 19, y - 19, x + 19, y + 19], fill=navy)
+    elif cat == "celular":
+        draw.rounded_rectangle([cx - 125, cy - 255, cx + 125, cy + 255], radius=42,
+                               fill=navy, outline=blanco, width=14)
+        draw.rounded_rectangle([cx - 92, cy - 205, cx + 92, cy + 190], radius=24, fill=cyan)
+        draw.ellipse([cx - 14, cy + 218, cx + 14, cy + 246], fill=blanco)
+    elif cat == "tv":
+        draw.rounded_rectangle([cx - 255, cy - 190, cx + 255, cy + 130], radius=28,
+                               fill=cyan, outline=blanco, width=14)
+        draw.polygon([(cx - 45, cy - 75), (cx - 45, cy + 45), (cx + 65, cy - 15)], fill=blanco)
+        draw.line([(cx, cy + 130), (cx, cy + 205)], fill=blanco, width=26)
+        draw.line([(cx - 130, cy + 215), (cx + 130, cy + 215)], fill=blanco, width=26)
+    elif cat == "laptop":
+        draw.rounded_rectangle([cx - 225, cy - 215, cx + 225, cy + 95], radius=26,
+                               fill=cyan, outline=blanco, width=14)
+        draw.polygon([(cx - 270, cy + 190), (cx - 225, cy + 110), (cx + 225, cy + 110),
+                      (cx + 270, cy + 190)], fill=blanco)
+        draw.rounded_rectangle([cx - 70, cy + 128, cx + 70, cy + 152], radius=12, fill=navy)
+    elif cat == "bocina":
+        draw.rounded_rectangle([cx - 155, cy - 250, cx + 155, cy + 250], radius=48,
+                               fill=navy, outline=blanco, width=14)
+        draw.ellipse([cx - 105, cy - 205, cx + 105, cy + 5], outline=cyan, width=22)
+        draw.ellipse([cx - 38, cy - 138, cx + 38, cy - 62], fill=cyan)
+        draw.ellipse([cx - 72, cy + 55, cx + 72, cy + 199], outline=blanco, width=18)
+    elif cat == "reloj":
+        draw.rounded_rectangle([cx - 62, cy - 265, cx + 62, cy + 265], radius=42, fill=cyan)
+        draw.rounded_rectangle([cx - 155, cy - 165, cx + 155, cy + 165], radius=72,
+                               fill=navy, outline=blanco, width=14)
+        draw.line([(cx, cy), (cx, cy - 95)], fill=blanco, width=18)
+        draw.line([(cx, cy), (cx + 72, cy + 38)], fill=amarillo, width=18)
+        draw.ellipse([cx - 17, cy - 17, cx + 17, cy + 17], fill=blanco)
+    elif cat == "belleza":
+        draw.rectangle([cx - 42, cy - 255, cx + 42, cy - 185], fill=amarillo)
+        draw.rectangle([cx - 24, cy - 185, cx + 24, cy - 120], fill=blanco)
+        draw.rounded_rectangle([cx - 125, cy - 120, cx + 125, cy + 245], radius=36,
+                               fill=cyan, outline=blanco, width=12)
+        draw.ellipse([cx - 55, cy - 25, cx + 55, cy + 85], fill=blanco)
+        draw.polygon([(cx, cy - 2), (cx - 30, cy + 58), (cx + 30, cy + 58)], fill=navy)
+    elif cat == "tenis":
+        draw.polygon([(cx - 255, cy + 95), (cx - 255, cy - 35), (cx - 120, cy - 35),
+                      (cx - 20, cy + 25), (cx + 150, cy + 55), (cx + 255, cy + 95),
+                      (cx + 255, cy + 145), (cx - 255, cy + 145)], fill=cyan, outline=blanco)
+        draw.rectangle([cx - 255, cy + 145, cx + 255, cy + 195], fill=blanco)
+        for i in range(4):
+            x = cx - 105 + i * 52
+            draw.line([(x, cy - 18 + i * 14), (x + 42, cy + 22 + i * 14)], fill=blanco, width=15)
+    elif cat == "mochila":
+        draw.arc([cx - 75, cy - 275, cx + 75, cy - 145], start=180, end=360, fill=blanco, width=26)
+        draw.rounded_rectangle([cx - 185, cy - 190, cx + 185, cy + 250], radius=80,
+                               fill=cyan, outline=blanco, width=12)
+        draw.rounded_rectangle([cx - 105, cy + 15, cx + 105, cy + 205], radius=42,
+                               fill=navy, outline=blanco, width=10)
+        draw.line([(cx - 185, cy - 55), (cx + 185, cy - 55)], fill=blanco, width=14)
+    elif cat == "cocina":
+        draw.rounded_rectangle([cx - 185, cy - 215, cx + 185, cy + 245], radius=52,
+                               fill=navy, outline=blanco, width=14)
+        draw.rounded_rectangle([cx - 125, cy - 160, cx + 125, cy - 45], radius=24, fill=cyan)
+        draw.rounded_rectangle([cx - 95, cy + 25, cx + 95, cy + 85], radius=30,
+                               outline=blanco, width=20)
+        draw.ellipse([cx - 28, cy + 135, cx + 28, cy + 191], fill=amarillo)
+    elif cat == "colchon":
+        draw.rounded_rectangle([cx - 265, cy - 85, cx + 265, cy + 105], radius=42,
+                               fill=blanco, outline=cyan, width=12)
+        draw.rounded_rectangle([cx - 265, cy + 105, cx + 265, cy + 185], radius=30, fill=cyan)
+        draw.rounded_rectangle([cx - 225, cy - 175, cx - 45, cy - 95], radius=34, fill=cyan)
+        for x in range(cx - 180, cx + 220, 80):
+            draw.line([(x, cy - 60), (x, cy + 80)], fill=cyan, width=9)
+    elif cat == "juguete":
+        draw.ellipse([cx - 175, cy - 175, cx + 175, cy + 175], fill=cyan, outline=blanco, width=14)
+        draw.arc([cx - 175, cy - 175, cx + 175, cy + 175], start=300, end=60, fill=amarillo, width=34)
+        draw.arc([cx - 175, cy - 175, cx + 175, cy + 175], start=120, end=240, fill=blanco, width=34)
+        draw.ellipse([cx - 42, cy - 42, cx + 42, cy + 42], fill=navy)
+    elif cat == "cargador":
+        draw.rounded_rectangle([cx - 115, cy - 190, cx + 115, cy + 60], radius=42,
+                               fill=blanco, outline=cyan, width=12)
+        draw.line([(cx - 52, cy - 190), (cx - 52, cy - 265)], fill=blanco, width=28)
+        draw.line([(cx + 52, cy - 190), (cx + 52, cy - 265)], fill=blanco, width=28)
+        draw.polygon([(cx + 18, cy - 150), (cx - 48, cy - 25), (cx + 2, cy - 25),
+                      (cx - 22, cy + 38), (cx + 55, cy - 72), (cx + 5, cy - 72)], fill=amarillo)
+        draw.arc([cx - 45, cy + 45, cx + 155, cy + 265], start=180, end=330, fill=cyan, width=24)
+    elif cat == "control":
+        draw.rounded_rectangle([cx - 265, cy - 105, cx + 265, cy + 145], radius=105,
+                               fill=navy, outline=blanco, width=14)
+        draw.line([(cx - 175, cy - 42), (cx - 175, cy + 62)], fill=cyan, width=30)
+        draw.line([(cx - 227, cy + 10), (cx - 123, cy + 10)], fill=cyan, width=30)
+        for dx, dy, color in ((150, -48, amarillo), (205, 8, cyan), (150, 64, blanco), (95, 8, MILO_ROJO)):
+            draw.ellipse([cx + dx - 27, cy + dy - 27, cx + dx + 27, cy + dy + 27], fill=color)
+    elif cat == "camara":
+        draw.rounded_rectangle([cx - 255, cy - 145, cx + 255, cy + 185], radius=42,
+                               fill=navy, outline=blanco, width=14)
+        draw.rounded_rectangle([cx - 85, cy - 215, cx + 85, cy - 145], radius=24, fill=cyan)
+        draw.ellipse([cx - 115, cy - 95, cx + 115, cy + 135], outline=cyan, width=26)
+        draw.ellipse([cx - 52, cy - 32, cx + 52, cy + 72], fill=cyan)
+        draw.ellipse([cx + 165, cy - 105, cx + 215, cy - 55], fill=amarillo)
+    elif cat == "ropa":
+        draw.polygon([(cx - 95, cy - 205), (cx - 245, cy - 105), (cx - 165, cy + 5),
+                      (cx - 125, cy - 35), (cx - 125, cy + 235), (cx + 125, cy + 235),
+                      (cx + 125, cy - 35), (cx + 165, cy + 5), (cx + 245, cy - 105),
+                      (cx + 95, cy - 205), (cx + 45, cy - 155), (cx - 45, cy - 155)],
+                     fill=cyan, outline=blanco)
+    else:
+        # Caja de producto genérica (nunca el icono %).
+        draw.polygon([(cx - 205, cy - 95), (cx, cy - 205), (cx + 205, cy - 95),
+                      (cx, cy + 15)], fill=cyan, outline=blanco)
+        draw.polygon([(cx - 205, cy - 95), (cx, cy + 15), (cx, cy + 235),
+                      (cx - 205, cy + 125)], fill=navy, outline=blanco)
+        draw.polygon([(cx + 205, cy - 95), (cx, cy + 15), (cx, cy + 235),
+                      (cx + 205, cy + 125)], fill=(18, 74, 110), outline=blanco)
+        draw.line([(cx, cy - 205), (cx, cy + 15)], fill=amarillo, width=18)
+
+
 def _tarjeta_producto(canvas: Image.Image, prod_img, caja: tuple, titulo: str) -> Image.Image:
+    """Círculo teal Milo con el producto centrado (foto ML o dibujo por categoría)."""
     x1, y1, x2, y2 = caja
-    sombra = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
-    sdraw = ImageDraw.Draw(sombra)
-    sdraw.rounded_rectangle([x1 + 6, y1 + 12, x2 + 6, y2 + 12], radius=40, fill=(0, 0, 0, 130))
-    sombra = sombra.filter(ImageFilter.GaussianBlur(18))
-    canvas = Image.alpha_composite(canvas.convert("RGBA"), sombra).convert("RGB")
+    cx, cy = (x1 + x2) // 2, (y1 + y2) // 2
+    radio = min(x2 - x1, y2 - y1) // 2
     draw = ImageDraw.Draw(canvas)
-    draw.rounded_rectangle(list(caja), radius=40, fill=(255, 255, 255), outline=(71, 85, 105), width=2)
-
-    box_w, box_h = x2 - x1, y2 - y1
+    draw.ellipse([cx - radio, cy - radio, cx + radio, cy + radio], fill=MILO_CIRCULO)
     if prod_img is not None:
-        pieza = _encuadrar_producto_grande(prod_img, box_w, box_h)
-        canvas.paste(pieza, (x1 + (box_w - pieza.width) // 2, y1 + (box_h - pieza.height) // 2), pieza)
-        return canvas
-
-    cx = (x1 + x2) // 2
-    f_tag = cargar_fuente(FONT_BOLD_PATHS, 28)
-    f_tit = cargar_fuente(FONT_BOLD_PATHS, 44)
-    draw.rounded_rectangle([cx - 165, y1 + 50, cx + 165, y1 + 100], radius=25, fill=(241, 245, 249))
-    draw.text((cx, y1 + 75), "MERCADO LIBRE MX", fill=(15, 23, 42), font=f_tag, anchor="mm")
-    y = y1 + 190
-    for linea in _envolver_texto(draw, titulo, f_tit, box_w - 90, 4):
-        draw.text((cx, y), linea, fill=(15, 23, 42), font=f_tit, anchor="mm")
-        y += 58
+        pieza = _encuadrar_producto_grande(prod_img, int(radio * 1.55), int(radio * 1.55))
+        # Recorte circular para que la foto viva dentro del círculo Milo.
+        mascara = Image.new("L", pieza.size, 0)
+        ImageDraw.Draw(mascara).ellipse([0, 0, pieza.width, pieza.height], fill=255)
+        alfa = pieza.getchannel("A")
+        pieza.putalpha(Image.composite(alfa, Image.new("L", pieza.size, 0), mascara))
+        canvas.paste(pieza, (cx - pieza.width // 2, cy - pieza.height // 2), pieza)
+    else:
+        _dibujo_producto_categoria(ImageDraw.Draw(canvas), cx, cy, titulo)
     return canvas
 
 
@@ -965,113 +1129,107 @@ def _pildora(draw, caja: tuple, texto: str, fuente, relleno, borde, color_texto=
     draw.text(((x1 + x2) // 2, (y1 + y2) // 2), texto, fill=color_texto, font=fuente, anchor="mm")
 
 
-def _tarjeta_prueba_precio(canvas, d: dict, caja=(ZONA_X1 + 20, 1420, ZONA_X2 - 20, 1600)):
-    """Prueba visual tipo captura: precio final resaltado, antes tachado."""
+def _tarjeta_prueba_precio(canvas, d: dict, caja=(90, 1250, 990, 1580)):
+    """Tarjeta blanca Milo: precio exacto resaltado, antes tachado en rojo,
+    ahorro en verde. Sin encimados: cada texto en su zona fija."""
     draw = ImageDraw.Draw(canvas)
     x1, y1, x2, y2 = caja
-    draw.rounded_rectangle(list(caja), radius=28, fill=(255, 255, 255),
-                           outline=(16, 185, 129), width=5)
-    f_ml = cargar_fuente(FONT_BOLD_PATHS, 28)
-    draw.text((x1 + 28, y1 + 34), "Mercado Libre", fill=(15, 23, 42), font=f_ml, anchor="lm")
+    draw.rounded_rectangle(list(caja), radius=36, fill=(255, 255, 255))
+    fecha = (d.get("fecha_verificacion") or "").strip()
+    encabezado = f"Mercado Libre · {fecha}" if fecha else "Mercado Libre · precio verificado hoy"
+    f_enc = _fuente_ajustada(draw, encabezado, FONT_BOLD_PATHS, x2 - x1 - 100, 40, 26)
+    draw.text((x1 + 50, y1 + 58), encabezado, fill=MILO_GRIS, font=f_enc, anchor="lm")
+    # Precio exacto resaltado en amarillo pálido (zona izquierda fija).
+    draw.rounded_rectangle([x1 + 40, y1 + 100, x1 + 530, y1 + 220], radius=20, fill=MILO_RESALTE)
+    f_precio = _fuente_ajustada(draw, d["precio_txt"], FONT_BOLD_PATHS, 450, 84, 40)
+    draw.text((x1 + 285, y1 + 162), d["precio_txt"], fill=MILO_NAVY, font=f_precio, anchor="mm")
+    # Antes tachado (zona derecha fija, sin tocar el precio).
     if d["anterior_txt"]:
-        f_ant = cargar_fuente(FONT_REG_PATHS, 34)
-        texto_ant = d["anterior_txt"]
-        draw.text((x2 - 28, y1 + 34), texto_ant, fill=(100, 116, 139), font=f_ant, anchor="rm")
-        ancho = draw.textlength(texto_ant, font=f_ant)
-        draw.line([(x2 - 28 - ancho, y1 + 34), (x2 - 28, y1 + 34)], fill=(100, 116, 139), width=3)
-    f_precio = _fuente_ajustada(draw, d["precio_txt"], FONT_BOLD_PATHS, (x2 - x1) // 2, 84, 44)
-    draw.text((x1 + 28, (y1 + y2) // 2 + 28), d["precio_txt"],
-              fill=(5, 150, 105), font=f_precio, anchor="lm")
+        f_antes = cargar_fuente(FONT_BOLD_PATHS, 36)
+        draw.text((x1 + 565, y1 + 128), "antes", fill=MILO_GRIS, font=f_antes, anchor="lm")
+        f_ant = _fuente_ajustada(draw, d["anterior_txt"], FONT_BOLD_PATHS, 300, 64, 36)
+        draw.text((x1 + 565, y1 + 188), d["anterior_txt"], fill=MILO_ROJO, font=f_ant, anchor="lm")
+        ancho = draw.textlength(d["anterior_txt"], font=f_ant)
+        draw.line([(x1 + 560, y1 + 188), (x1 + 570 + ancho, y1 + 188)], fill=MILO_ROJO, width=6)
+    # Ahorro en verde, renglón propio.
     if d["ahorro_txt"] and d["pct"]:
-        f_ah = cargar_fuente(FONT_BOLD_PATHS, 34)
-        draw.text((x2 - 28, (y1 + y2) // 2 + 28), f"Ahorras {d['ahorro_txt']} (-{d['pct']})",
-                  fill=(15, 23, 42), font=f_ah, anchor="rm")
+        texto = f"Ahorras {d['ahorro_txt']} · -{d['pct']} real"
+        f_ah = _fuente_ajustada(draw, texto, FONT_BOLD_PATHS, x2 - x1 - 100, 42, 28)
+        draw.text((x1 + 50, y1 + 272), texto, fill=MILO_VERDE, font=f_ah, anchor="lm")
     return canvas
 
 
 def _subtitulo(canvas, texto: str):
-    """Subtítulo visible del beat narrado, franja inferior segura."""
+    """Subtítulo Milo: píldora negra inferior, texto blanco centrado."""
     if not texto:
         return canvas
     draw = ImageDraw.Draw(canvas)
-    f = cargar_fuente(FONT_BOLD_PATHS, 36)
-    lineas = _envolver_texto(draw, texto, f, ANCHO_UTIL - 60, 3)
-    alto = 52 * len(lineas) + 36
-    y2, y1 = 1860, 1860 - alto
-    draw.rounded_rectangle([ZONA_X1, y1, ZONA_X2, y2], radius=24, fill=(0, 0, 0))
-    y = y1 + 44
+    f = cargar_fuente(FONT_BOLD_PATHS, 44)
+    lineas = _envolver_texto(draw, texto, f, 880, 2)
+    while len(lineas) > 2 or any(draw.textlength(l, font=f) > 880 for l in lineas):
+        f = cargar_fuente(FONT_BOLD_PATHS, f.size - 4)
+        lineas = _envolver_texto(draw, texto, f, 880, 2)
+    alto = 58 * len(lineas) + 44
+    y2, y1 = 1800, 1800 - alto
+    draw.rounded_rectangle([70, y1, 1010, y2], radius=28, fill=(0, 0, 0))
+    y = y1 + alto // 2 - 29 * (len(lineas) - 1)
     for linea in lineas:
-        draw.text((CENTRO_X, y), linea, fill=(255, 255, 255), font=f, anchor="mm")
-        y += 52
+        draw.text((540, y), linea, fill=(255, 255, 255), font=f, anchor="mm")
+        y += 58
     return canvas
 
 
-def _escena_gancho(d: dict, gancho: dict, prod_img, ruta: str):
+def _precio_hook(d: dict) -> str:
+    """Precio absoluto gigante del hook Milo (entero, como $499)."""
+    m = re.search(r"[\d,]+(?:\.\d+)?", d.get("precio_txt") or "")
+    if m:
+        return f"${int(float(m.group(0).replace(',', ''))):,}"
+    return d["precio_txt"]
+
+
+def _escena_milo(d: dict, prod_img, ruta: str, subtitulo: str = "", progreso: float = 0.33):
     canvas = _lienzo()
     draw = ImageDraw.Draw(canvas)
-    lineas = (gancho.get("pantalla") or _pantalla_por_defecto(d))[:2]
-
-    f1 = _fuente_ajustada(draw, lineas[0], FONT_BOLD_PATHS, ANCHO_UTIL, 100, 44)
-    draw.text((CENTRO_X, 395), lineas[0], fill=(250, 204, 21), font=f1, anchor="mm")
-    if len(lineas) > 1:
-        f2 = _fuente_ajustada(draw, lineas[1], FONT_BOLD_PATHS, ANCHO_UTIL, 56, 30)
-        draw.text((CENTRO_X, 500), lineas[1], fill=(248, 250, 252), font=f2, anchor="mm")
-
-    canvas = _tarjeta_producto(canvas, prod_img, (ZONA_X1, 580, ZONA_X2, 1270), d["titulo"])
+    # Hook: palabra clave blanca + precio amarillo gigante.
+    hook = f"¡{d['palabra_clave']} A"
+    f_hook = _fuente_ajustada(draw, hook, FONT_BOLD_PATHS, 900, 110, 48)
+    draw.text((540, 238), hook, fill=(255, 255, 255), font=f_hook, anchor="mm")
+    precio_hook = _precio_hook(d)
+    f_precio = _fuente_ajustada(draw, precio_hook, FONT_BOLD_PATHS, 860, 235, 80)
+    draw.text((540, 425), precio_hook, fill=MILO_AMARILLO, font=f_precio, anchor="mm")
+    # Producto en círculo teal + nombre.
+    canvas = _tarjeta_producto(canvas, prod_img, (120, 500, 960, 1140), d["titulo"])
     draw = ImageDraw.Draw(canvas)
+    nombre = _recortar_en_palabra(d["titulo"], 60)
+    f_nom = cargar_fuente(FONT_BOLD_PATHS, 54)
+    lineas = _envolver_texto(draw, nombre, f_nom, 920, 2)
+    while len(lineas) > 1 and f_nom.size > 38:
+        f_nom = cargar_fuente(FONT_BOLD_PATHS, f_nom.size - 6)
+        lineas = _envolver_texto(draw, nombre, f_nom, 920, 2)
+    y = 1155 if len(lineas) == 1 else 1130
+    for linea in lineas:
+        draw.text((540, y), linea, fill=(255, 255, 255), font=f_nom, anchor="mm")
+        y += 62
     canvas = _tarjeta_prueba_precio(canvas, d)
+    if subtitulo:
+        canvas = _subtitulo(canvas, subtitulo)
+    # Barra de progreso amarilla inferior (como Milo).
+    draw = ImageDraw.Draw(canvas)
+    draw.rectangle([0, ALTO - 14, int(ANCHO * max(0.05, min(1.0, progreso))), ALTO],
+                   fill=MILO_AMARILLO)
     canvas.save(ruta, format="PNG")
+
+
+def _escena_gancho(d: dict, gancho: dict, prod_img, ruta: str):
+    _escena_milo(d, prod_img, ruta, progreso=0.33)
 
 
 def _escena_producto(d: dict, prod_img, ruta: str):
-    canvas = _lienzo()
-    canvas = _tarjeta_producto(canvas, prod_img, (ZONA_X1, 300, ZONA_X2, 880), d["titulo"])
-    draw = ImageDraw.Draw(canvas)
-
-    f_tit = cargar_fuente(FONT_BOLD_PATHS, 46)
-    y = 955
-    for linea in _envolver_texto(draw, _recortar_en_palabra(d["titulo"], 90), f_tit, ANCHO_UTIL, 3):
-        draw.text((CENTRO_X, y), linea, fill=(248, 250, 252), font=f_tit, anchor="mm")
-        y += 56
-
-    if d["precio_txt"]:
-        if d["anterior_txt"]:
-            f_ant = cargar_fuente(FONT_REG_PATHS, 38)
-            texto_ant = f"Antes {d['anterior_txt']}"
-            draw.text((CENTRO_X, 1150), texto_ant, fill=(148, 163, 184), font=f_ant, anchor="mm")
-            mitad = draw.textlength(texto_ant, font=f_ant) / 2
-            draw.line([(CENTRO_X - mitad, 1150), (CENTRO_X + mitad, 1150)], fill=(148, 163, 184), width=3)
-        texto_precio = f"AHORA {d['precio_txt']}" if d["anterior_txt"] else d["precio_txt"]
-        f_precio = _fuente_ajustada(draw, texto_precio, FONT_BOLD_PATHS, ANCHO_UTIL - 80, 72, 40)
-        _pildora(draw, (ZONA_X1 + 20, 1195, ZONA_X2 - 20, 1325), texto_precio, f_precio, (18, 28, 45), (16, 185, 129))
-        f_ahorro = cargar_fuente(FONT_BOLD_PATHS, 36)
-        if d["ahorro_txt"] and d["pct"]:
-            draw.text((CENTRO_X, 1385), f"Ahorras {d['ahorro_txt']} ({d['pct']})", fill=(16, 185, 129),
-                      font=f_ahorro, anchor="mm")
-        elif d["pct"]:
-            draw.text((CENTRO_X, 1385), f"{d['pct']} de descuento", fill=(16, 185, 129), font=f_ahorro, anchor="mm")
-    canvas.save(ruta, format="PNG")
+    _escena_milo(d, prod_img, ruta, progreso=0.66)
 
 
 def _escena_cierre(d: dict, prod_img, ruta: str):
-    canvas = _lienzo()
-    canvas = _tarjeta_producto(canvas, prod_img, (ZONA_X1, 300, ZONA_X2, 860), d["titulo"])
-    draw = ImageDraw.Draw(canvas)
-
-    texto_cta = f"COMENTA {d['palabra_clave']} Y TE MANDO EL LINK"
-    f_cta = _fuente_ajustada(draw, texto_cta, FONT_BOLD_PATHS, ANCHO_UTIL - 80, 56, 28)
-    _pildora(draw, (ZONA_X1 + 20, 940, ZONA_X2 - 20, 1070), texto_cta, f_cta, (20, 28, 44), (0, 255, 65))
-
-    if d["precio_txt"]:
-        f_precio = _fuente_ajustada(draw, d["precio_txt"], FONT_BOLD_PATHS, ANCHO_UTIL, 90, 44)
-        draw.text((CENTRO_X, 1175), d["precio_txt"], fill=(250, 204, 21), font=f_precio, anchor="mm")
-
-    f_nota = cargar_fuente(FONT_REG_PATHS, 30)
-    draw.text((CENTRO_X, 1265), "Te enviamos el enlace directo por mensaje", fill=(148, 163, 184), font=f_nota, anchor="mm")
-    texto_tg = "Telegram: t.me/RadarDescuentosMX247"
-    f_tg = _fuente_ajustada(draw, texto_tg, FONT_BOLD_PATHS, ANCHO_UTIL, 34, 24)
-    draw.text((CENTRO_X, 1345), texto_tg, fill=(226, 232, 240), font=f_tg, anchor="mm")
-    canvas.save(ruta, format="PNG")
+    _escena_milo(d, prod_img, ruta, progreso=1.0)
 
 
 def crear_escenas(d: dict, gancho: dict, oferta: dict, carpeta: str, guion: dict = None) -> tuple:
@@ -1080,13 +1238,17 @@ def crear_escenas(d: dict, gancho: dict, oferta: dict, carpeta: str, guion: dict
     if not tiene_imagen:
         print("[REEL] Fallback visual activado: sin foto real descargable.")
     rutas = [os.path.join(carpeta, f"escena{i}.png") for i in (1, 2, 3)]
-    _escena_gancho(d, gancho, prod_img, rutas[0])
-    _escena_producto(d, prod_img, rutas[1])
-    _escena_cierre(d, prod_img, rutas[2])
-    beats = (guion or {}).get("beats") or []
-    for ruta, beat in zip(rutas, beats):
-        with Image.open(ruta) as img:
-            _subtitulo(img.convert("RGB"), beat).save(ruta, format="PNG")
+    beats = (guion or {}).get("beats") or ["", "", ""]
+    # Subtítulos cortos estilo Milo por beat (no el guion hablado completo).
+    subtitulos = [
+        f"¡{d['palabra_clave']} A {_precio_hook(d)}!",
+        (f"Ahorras {d['ahorro_txt']} · -{d['pct']} real"
+         if d["ahorro_txt"] and d["pct"] else f"{d['producto']} en Mercado Libre"),
+        f"Comenta {d['palabra_clave']} y te mando el link",
+    ]
+    for i, ruta in enumerate(rutas):
+        _escena_milo(d, prod_img, ruta, subtitulo=subtitulos[i],
+                     progreso=(i + 1) / 3)
     return rutas, tiene_imagen
 
 
