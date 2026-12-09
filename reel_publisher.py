@@ -19,6 +19,13 @@ import edge_tts
 import requests
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
+from filtro_real import (
+    blindar_link_afiliado as _blindar_central,
+    construir_caption_milo,
+    evaluar_descuento_real,
+    palabra_clave_producto,
+)
+
 IG_API_VERSION = "v27.0"
 CUENTA_IG_PROPIA = "radardescuentos247"
 CANAL_TELEGRAM = "@RadarDescuentosMX247"
@@ -70,10 +77,11 @@ ANCHO_UTIL = ZONA_X2 - ZONA_X1
 
 UMBRAL_GANCHO = 55
 MARGEN_FINALISTAS = 12
-MAX_DURACION_VOZ = 15.0
-MAX_DURACION_TOTAL = 17.5
+MAX_DURACION_VOZ = 28.0
+MIN_DURACION_TOTAL = 15.0
+MAX_DURACION_TOTAL = 30.0
 
-VOZ_CHICO_MX = "es-MX-JorgeNeural"
+VOZ_CHICO_MX = os.getenv("VOZ_TTS_ES_MX", "es-MX-JorgeNeural")  # voz es-MX
 BUSQUEDAS_MUSICA = [
     "upbeat happy background music",
     "cheerful acoustic upbeat loop",
@@ -410,14 +418,18 @@ def _datos_oferta(oferta: dict) -> dict:
     if not precio:
         precio_txt = ""
 
-    anterior = _a_pesos(oferta.get("precio_anterior") or "")
+    # Solo referencia habitual verificada; el tachado/RSS nunca entra.
+    verificado = bool(oferta.get("descuento_real_verificado"))
+    anterior = _a_pesos(oferta.get("precio_referencia_real") or
+                        (oferta.get("precio_anterior") if verificado else ""))
     if not precio or anterior <= precio:
         anterior = 0
+        verificado = False
     ahorro = anterior - precio if anterior else 0
-
-    pct = _normalizar_descuento(oferta.get("descuento") or "")
-    if not pct and anterior:
-        calculado = round(100 * ahorro / anterior)
+    pct = ""
+    if verificado and anterior:
+        pct_real = oferta.get("descuento_real")
+        calculado = round(float(pct_real)) if pct_real is not None else round(100 * ahorro / anterior)
         if 1 <= calculado <= 95:
             pct = f"{calculado}%"
 
@@ -438,6 +450,10 @@ def _datos_oferta(oferta: dict) -> dict:
         "ahorro_txt": _fmt_pesos(ahorro),
         "pct": pct,
         "nicho": (oferta.get("nicho") or "general").strip().lower(),
+        "verificado": verificado,
+        "palabra_clave": oferta.get("palabra_clave") or palabra_clave_producto(titulo),
+        "condiciones": str(oferta.get("condiciones") or ""),
+        "fecha_verificacion": str(oferta.get("fecha_verificacion") or ""),
     }
 
 
@@ -461,7 +477,15 @@ def _pantalla_por_defecto(d: dict) -> list:
 def _candidatos_plantilla(d: dict) -> list:
     prod = d["producto"]
     candidatos = []
-    if d["precio"] and d["anterior"]:
+    if d["precio"] and d["anterior"] and d.get("verificado"):
+        # Gancho-anomalía Milo 0-2s: precio final absoluto primero, texto+voz.
+        candidatos.append({
+            "formula": "Anomalía Milo",
+            "hablado": (f"¡{prod} a {d['precio_txt']}! Antes {d['anterior_txt']}, "
+                        f"ahorras {d['ahorro_txt']}."),
+            "pantalla": [f"¡{d['palabra_clave']} A {d['precio_txt']}!",
+                         f"ANTES {d['anterior_txt']} · AHORRAS {d['ahorro_txt']}"],
+        })
         candidatos.append({
             "formula": "Antes y ahora",
             "hablado": f"Antes {d['anterior_txt']}, ahora {d['precio_txt']} en {prod}.",
@@ -779,10 +803,12 @@ def elegir_gancho(d: dict) -> dict:
 
     aceptables = [c for c in candidatos if c["puntaje"] >= UMBRAL_GANCHO]
     if not aceptables:
-        mejor = max(candidatos, key=lambda c: c["puntaje"])
-        print(f"[REEL] Ningún gancho llegó a {UMBRAL_GANCHO}; se usa el mejor disponible: {mejor['formula']}")
-        return mejor
+        print(f"[REEL] Ningún gancho llegó a {UMBRAL_GANCHO}; no se publica.")
+        return None
 
+    anomalia = [c for c in aceptables if c["formula"] == "Anomalía Milo"]
+    if anomalia:
+        return anomalia[0]  # formato Milo fijo, sin azar
     tope = max(c["puntaje"] for c in aceptables)
     finalistas = [c for c in aceptables if c["puntaje"] >= tope - MARGEN_FINALISTAS]
     return random.choice(finalistas)
@@ -790,18 +816,18 @@ def elegir_gancho(d: dict) -> dict:
 
 def construir_guion(d: dict, gancho: dict) -> dict:
     hablado1 = gancho["hablado"]
-    bajo = hablado1.lower()
-
-    producto_en_gancho = any(p in bajo for p in d["palabras_producto"][:2])
-    if not producto_en_gancho:
-        hablado2 = f"{d['producto']}, disponible en Mercado Libre México."
-    elif d["pct"] and d["anterior"] and d["pct"].lower() not in bajo:
-        hablado2 = f"Eso es {d['pct']} menos que su precio anterior."
+    partes2 = []
+    if d["anterior"] and d["pct"]:
+        partes2.append(
+            f"Antes {d['anterior_txt']}, ahora {d['precio_txt']}: ahorras "
+            f"{d['ahorro_txt']}, {d['pct']} real contra el precio habitual verificado.")
+    partes2.append(f"{d['producto']} en Mercado Libre México.")
+    if d.get("condiciones"):
+        partes2.append(d["condiciones"])
     else:
-        hablado2 = TEXTO_NICHO.get(d["nicho"], TEXTO_NICHO["general"])
-
-    hablado3 = "Comenta DM y te mando el enlace directo."
-
+        partes2.append("Precio verificado hoy; puede cambiar o agotarse.")
+    hablado2 = " ".join(partes2)
+    hablado3 = f"Comenta {d['palabra_clave']} y te mando el link."
     beats = [limpiar_texto_para_voz(b) for b in (hablado1, hablado2, hablado3)]
     return {"beats": beats, "voz": " ".join(beats)}
 
@@ -939,6 +965,47 @@ def _pildora(draw, caja: tuple, texto: str, fuente, relleno, borde, color_texto=
     draw.text(((x1 + x2) // 2, (y1 + y2) // 2), texto, fill=color_texto, font=fuente, anchor="mm")
 
 
+def _tarjeta_prueba_precio(canvas, d: dict, caja=(ZONA_X1 + 20, 1420, ZONA_X2 - 20, 1600)):
+    """Prueba visual tipo captura: precio final resaltado, antes tachado."""
+    draw = ImageDraw.Draw(canvas)
+    x1, y1, x2, y2 = caja
+    draw.rounded_rectangle(list(caja), radius=28, fill=(255, 255, 255),
+                           outline=(16, 185, 129), width=5)
+    f_ml = cargar_fuente(FONT_BOLD_PATHS, 28)
+    draw.text((x1 + 28, y1 + 34), "Mercado Libre", fill=(15, 23, 42), font=f_ml, anchor="lm")
+    if d["anterior_txt"]:
+        f_ant = cargar_fuente(FONT_REG_PATHS, 34)
+        texto_ant = d["anterior_txt"]
+        draw.text((x2 - 28, y1 + 34), texto_ant, fill=(100, 116, 139), font=f_ant, anchor="rm")
+        ancho = draw.textlength(texto_ant, font=f_ant)
+        draw.line([(x2 - 28 - ancho, y1 + 34), (x2 - 28, y1 + 34)], fill=(100, 116, 139), width=3)
+    f_precio = _fuente_ajustada(draw, d["precio_txt"], FONT_BOLD_PATHS, (x2 - x1) // 2, 84, 44)
+    draw.text((x1 + 28, (y1 + y2) // 2 + 28), d["precio_txt"],
+              fill=(5, 150, 105), font=f_precio, anchor="lm")
+    if d["ahorro_txt"] and d["pct"]:
+        f_ah = cargar_fuente(FONT_BOLD_PATHS, 34)
+        draw.text((x2 - 28, (y1 + y2) // 2 + 28), f"Ahorras {d['ahorro_txt']} (-{d['pct']})",
+                  fill=(15, 23, 42), font=f_ah, anchor="rm")
+    return canvas
+
+
+def _subtitulo(canvas, texto: str):
+    """Subtítulo visible del beat narrado, franja inferior segura."""
+    if not texto:
+        return canvas
+    draw = ImageDraw.Draw(canvas)
+    f = cargar_fuente(FONT_BOLD_PATHS, 36)
+    lineas = _envolver_texto(draw, texto, f, ANCHO_UTIL - 60, 3)
+    alto = 52 * len(lineas) + 36
+    y2, y1 = 1860, 1860 - alto
+    draw.rounded_rectangle([ZONA_X1, y1, ZONA_X2, y2], radius=24, fill=(0, 0, 0))
+    y = y1 + 44
+    for linea in lineas:
+        draw.text((CENTRO_X, y), linea, fill=(255, 255, 255), font=f, anchor="mm")
+        y += 52
+    return canvas
+
+
 def _escena_gancho(d: dict, gancho: dict, prod_img, ruta: str):
     canvas = _lienzo()
     draw = ImageDraw.Draw(canvas)
@@ -952,9 +1019,7 @@ def _escena_gancho(d: dict, gancho: dict, prod_img, ruta: str):
 
     canvas = _tarjeta_producto(canvas, prod_img, (ZONA_X1, 580, ZONA_X2, 1270), d["titulo"])
     draw = ImageDraw.Draw(canvas)
-    etiqueta = ETIQUETAS_NICHO.get(d["nicho"], ETIQUETAS_NICHO["general"])
-    f_badge = cargar_fuente(FONT_BOLD_PATHS, 30)
-    _pildora(draw, (CENTRO_X - 280, 1330, CENTRO_X + 280, 1400), etiqueta, f_badge, (20, 28, 44), (0, 255, 65))
+    canvas = _tarjeta_prueba_precio(canvas, d)
     canvas.save(ruta, format="PNG")
 
 
@@ -993,8 +1058,9 @@ def _escena_cierre(d: dict, prod_img, ruta: str):
     canvas = _tarjeta_producto(canvas, prod_img, (ZONA_X1, 300, ZONA_X2, 860), d["titulo"])
     draw = ImageDraw.Draw(canvas)
 
-    f_cta = _fuente_ajustada(draw, "COMENTA DM PARA EL LINK", FONT_BOLD_PATHS, ANCHO_UTIL - 80, 56, 32)
-    _pildora(draw, (ZONA_X1 + 20, 940, ZONA_X2 - 20, 1070), "COMENTA DM PARA EL LINK", f_cta, (20, 28, 44), (0, 255, 65))
+    texto_cta = f"COMENTA {d['palabra_clave']} Y TE MANDO EL LINK"
+    f_cta = _fuente_ajustada(draw, texto_cta, FONT_BOLD_PATHS, ANCHO_UTIL - 80, 56, 28)
+    _pildora(draw, (ZONA_X1 + 20, 940, ZONA_X2 - 20, 1070), texto_cta, f_cta, (20, 28, 44), (0, 255, 65))
 
     if d["precio_txt"]:
         f_precio = _fuente_ajustada(draw, d["precio_txt"], FONT_BOLD_PATHS, ANCHO_UTIL, 90, 44)
@@ -1008,7 +1074,7 @@ def _escena_cierre(d: dict, prod_img, ruta: str):
     canvas.save(ruta, format="PNG")
 
 
-def crear_escenas(d: dict, gancho: dict, oferta: dict, carpeta: str) -> tuple:
+def crear_escenas(d: dict, gancho: dict, oferta: dict, carpeta: str, guion: dict = None) -> tuple:
     prod_img = descargar_imagen_producto(oferta)
     tiene_imagen = prod_img is not None
     if not tiene_imagen:
@@ -1017,6 +1083,10 @@ def crear_escenas(d: dict, gancho: dict, oferta: dict, carpeta: str) -> tuple:
     _escena_gancho(d, gancho, prod_img, rutas[0])
     _escena_producto(d, prod_img, rutas[1])
     _escena_cierre(d, prod_img, rutas[2])
+    beats = (guion or {}).get("beats") or []
+    for ruta, beat in zip(rutas, beats):
+        with Image.open(ruta) as img:
+            _subtitulo(img.convert("RGB"), beat).save(ruta, format="PNG")
     return rutas, tiene_imagen
 
 
@@ -1109,7 +1179,7 @@ def descargar_musica_automatica(ruta_musica: str) -> str:
 def calcular_duraciones(beats: list, duracion_voz: float) -> list:
     palabras = [max(1, len(b.split())) for b in beats]
     total_palabras = sum(palabras)
-    total = max(8.0, min(MAX_DURACION_TOTAL, round(duracion_voz + 1.6, 2)))
+    total = max(MIN_DURACION_TOTAL, min(MAX_DURACION_TOTAL, round(duracion_voz + 1.6, 2)))
     inicio_voz = 0.15
 
     corte1 = inicio_voz + duracion_voz * palabras[0] / total_palabras
@@ -1117,7 +1187,9 @@ def calcular_duraciones(beats: list, duracion_voz: float) -> list:
     duraciones = [corte1, corte2 - corte1, total - corte2]
     if min(duraciones) < 1.2:
         duraciones = [total * 0.34, total * 0.33, total * 0.33]
-    return [round(x, 3) for x in duraciones]
+    redondeadas = [round(x, 3) for x in duraciones]
+    redondeadas[-1] = round(total - sum(redondeadas[:-1]), 3)
+    return redondeadas
 
 
 def renderizar_video_mp4(rutas_escenas: list, duraciones: list, ruta_voz: str, ruta_musica: str, ruta_video: str) -> bool:
@@ -1173,36 +1245,19 @@ def renderizar_video_mp4(rutas_escenas: list, duraciones: list, ruta_voz: str, r
 
 def armar_caption_reel(oferta: dict, d: dict = None) -> str:
     d = d or _datos_oferta(oferta)
-    etiqueta_nicho = {
-        "tecnologia": "Tecnología en Mercado Libre",
-        "cuidado_personal": "Cuidado personal en Mercado Libre",
-    }.get(d["nicho"], "Precio accesible en Mercado Libre")
-
-    if d["precio_txt"]:
-        primera = f"{d['precio_txt']} | {_recortar_en_palabra(d['titulo'], 80)}"
-    else:
-        primera = _recortar_en_palabra(d["titulo"], 110)
-
-    if d["ahorro_txt"] and d["pct"]:
-        segunda = f"{etiqueta_nicho} | Ahorras {d['ahorro_txt']} ({d['pct']})"
-    elif d["pct"]:
-        segunda = f"{etiqueta_nicho} | {d['pct']} de descuento"
-    else:
-        segunda = etiqueta_nicho
-
+    evaluacion = {
+        "precio_final": d["precio"], "referencia": d["anterior"],
+        "ahorro": d["ahorro"],
+        "pct_real": float(_extraer_porcentaje_numerico(d["pct"])),
+    }
     hashtags = (HASHTAGS_BASE + HASHTAGS_NICHO.get(d["nicho"], HASHTAGS_NICHO["general"]))[:5]
-    lineas = [
-        primera,
-        segunda,
-        "",
-        "Comenta DM y te enviamos el enlace directo por mensaje privado.",
-        f"Más ofertas en Telegram: {URL_TELEGRAM}",
-        "Enlace de afiliado. Precios y disponibilidad sujetos a cambios.",
-        "",
-        " ".join(hashtags),
-    ]
-    caption = "\n".join(_quitar_palabra_prohibida(_limpiar_basico(l)) for l in lineas)
-    return caption[:2200]
+    oferta_caption = dict(oferta)
+    oferta_caption["palabra_clave"] = d["palabra_clave"]
+    oferta_caption["condiciones"] = d.get("condiciones", "")
+    caption = construir_caption_milo(oferta_caption, evaluacion,
+                                     hashtags=hashtags, matt_tool=MATT_TOOL)
+    return "\n".join(_quitar_palabra_prohibida(_limpiar_basico(l)) if not l.startswith("http") else l
+                     for l in caption.split("\n"))[:2200]
 
 
 def _normalizar_link_afiliado_producto(url_raw: str) -> str:
@@ -1210,16 +1265,12 @@ def _normalizar_link_afiliado_producto(url_raw: str) -> str:
     if not limpia.startswith("https://"):
         return ""
     try:
-        partes = urlparse(limpia)
-        host = (partes.netloc or "").lower().split(":")[0]
-        if not (host == "mercadolibre.com.mx" or host.endswith(".mercadolibre.com.mx")):
-            return ""
-        qs = parse_qs(partes.query, keep_blank_values=False)
-        qs["matt_word"] = [MATT_WORD]
-        qs["matt_tool"] = [MATT_TOOL]
-        return urlunparse(("https", host, partes.path or "/", "", urlencode(qs, doseq=True), ""))
+        host = (urlparse(limpia).hostname or "").lower()
     except ValueError:
         return ""
+    if not (host == "mercadolibre.com.mx" or host.endswith(".mercadolibre.com.mx")):
+        return ""
+    return _blindar_central(limpia, matt_tool=MATT_TOOL)
 
 
 def _resolver_url_afiliado_desde_contexto(contexto: dict, consultar_api: bool = True) -> str:
@@ -1677,7 +1728,12 @@ def _subir_y_publicar_historia(ig_user_id: str, access_token: str, ruta_mp4: str
 
 def preparar_reel(oferta: dict, carpeta: str, ruta_mp4: str = "") -> dict:
     d = _datos_oferta(oferta)
+    if not d.get("verificado"):
+        print("[REEL] Sin descuento real verificado; no se prepara reel.")
+        return None
     gancho = elegir_gancho(d)
+    if not gancho:
+        return None
     guion = construir_guion(d, gancho)
     caption = armar_caption_reel(oferta, d)
     print(f"[REEL] Gancho ({gancho['formula']}, {gancho['puntaje']}): {gancho['hablado']}")
@@ -1688,7 +1744,7 @@ def preparar_reel(oferta: dict, carpeta: str, ruta_mp4: str = "") -> dict:
     ruta_mp4 = ruta_mp4 or os.path.join(carpeta, "reel.mp4")
 
     try:
-        rutas_escenas, tiene_imagen = crear_escenas(d, gancho, oferta, carpeta)
+        rutas_escenas, tiene_imagen = crear_escenas(d, gancho, oferta, carpeta, guion=guion)
     except Exception as e:
         print(f"[REEL] Error creando escenas: {type(e).__name__}")
         return None
@@ -1759,8 +1815,9 @@ if __name__ == "__main__":
     demo = {
         "titulo": "Xiaomi Monitor 27\" 2K IPS, 200Hz 1ms Modelo G27Qi 2026Pago HSBC]",
         "precio": "$2,712",
-        "precio_anterior": "$3,190",
-        "descuento": "15% OFF",
+        "precio_referencia_real": 3616,
+        "descuento_real": 25.0,
+        "descuento_real_verificado": True,
         "nicho": "tecnologia",
         "imagen": "",
         "mlm_id": "MLM77715910",

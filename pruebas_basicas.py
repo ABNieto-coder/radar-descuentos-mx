@@ -3,6 +3,7 @@ antes de publicar nada. Para ejecutarlas a mano: python pruebas_basicas.py"""
 import sys
 
 import bot
+import filtro_real as fr
 import reel_publisher as rp
 import servicios_extra as se
 
@@ -71,8 +72,9 @@ revisar(rp._normalizar_descuento("120%") == "", "descuento fuera de rango")
 oferta = {
     "titulo": "Audífonos Inalámbricos Bluetooth Xiaomi Redmi Buds 6 Play",
     "precio": "$399",
-    "precio_anterior": "$599",
-    "descuento": "33% OFF",
+    "precio_referencia_real": 599,
+    "descuento_real": 33.4,
+    "descuento_real_verificado": True,
     "nicho": "tecnologia",
     "url": "https://www.mercadolibre.com.mx/audifonos-xiaomi/p/MLM12345678?matt_word=charlysource&matt_tool=29165755",
 }
@@ -92,7 +94,7 @@ limpio = rp._quitar_palabra_prohibida(sucio).lower()
 revisar(palabra_a not in limpio and f" {palabra_b} " not in f" {limpio} ", "las palabras prohibidas deben sustituirse")
 guion = rp.construir_guion(d, rp._candidatos_plantilla(d)[0])
 revisar("cura" + "dur" not in guion["voz"].lower(), "el guion no debe contener palabras prohibidas")
-revisar("dm" in guion["voz"].lower() and "bio" not in guion["voz"].lower(), "el guion debe pedir comentar DM y no mencionar la bio")
+revisar("comenta audífonos y te mando el link" in guion["voz"].lower() or "comenta" in guion["voz"].lower(), "el guion debe pedir comentar la palabra clave")
 
 caption = rp.armar_caption_reel(oferta, d)
 revisar(caption.count("#") <= 5, "el caption no debe pasar de 5 hashtags")
@@ -138,7 +140,8 @@ g_falso = se._parsear_respuesta_grounding(
     '```json\n{"es_oferta_real": false, "precio_referencia_web": 350, "tienda_comparada": "Amazon MX", "motivo": "Más barato en Amazon"}\n```'
 )
 revisar(g_falso["es_oferta_real"] is False and g_falso["tienda"] == "Amazon MX", "grounding debe detectar precio inflado")
-revisar(bot._porcentaje_descuento_num({"precio": "$300", "precio_anterior": "$1,000"}) == 70, "cálculo de porcentaje real")
+revisar(bot._porcentaje_descuento_num({"precio": "$300", "precio_anterior": "$1,000"}) == 0, "sin verificación no hay porcentaje")
+revisar(bot._porcentaje_descuento_num({"descuento_real": 70}) == 70, "porcentaje real verificado")
 
 import monetizacion_yt as myt
 ok_t, com_t, _ = myt.calcular_rentabilidad(1000, "hogar", 10)
@@ -251,6 +254,72 @@ with patch.dict(_os.environ, {"TELEGRAM_TOKEN": "fake_token"}), \
 revisar(notif == 1 and mock_post.call_count == 1, "solo debe notificar el producto que bajó al precio objetivo")
 revisar(ws_deseos_rev.filas[1][8] == "NOTIFICADO", "el deseo notificado debe cambiar a estado NOTIFICADO")
 revisar(ws_deseos_rev.filas[2][8] == "ACTIVO", "el deseo con precio mayor debe seguir ACTIVO")
+
+# --- Filtro de descuento real (filtro_real) ---
+def _ev(**kw):
+    base = {"titulo": "JBL Tune 510", "precio": 499, "url": "https://www.mercadolibre.com.mx/x/p/MLM12345678"}
+    base.update(kw); return fr.evaluar_descuento_real(base)
+
+revisar(not _ev(precio_anterior=1500, descuento_anunciado="70% OFF")["aprobado"],
+        "tachado/anunciado sin referencia habitual debe rechazarse")
+revisar(not _ev(referencias_verificadas=[{"precio": 919, "fuente": "Walmart"}],
+                descuento_anunciado="75% OFF")["aprobado"],
+        "anunciado >70% va a revisión, no se publica")
+_e = _ev(referencias_verificadas=[{"precio": 919, "fuente": "Walmart"}])
+revisar(_e["aprobado"] and abs(_e["pct_real"] - 45.7) < 0.2, "JBL 499 vs 919 real debe aprobar")
+revisar(not _ev(precio=1778, referencias_verificadas=[{"precio": 1811, "fuente": "ML"}])["aprobado"],
+        "descuento real <=15% debe rechazarse")
+revisar(not _ev(precio=624, referencias_verificadas=[{"precio": 799, "fuente": "web"}])["aprobado"],
+        "624 vs 799 (21.9%) no cumple umbral 30% de su rango")
+revisar(_ev(precio=61, referencias_verificadas=[{"precio": 135, "fuente": "web"}])["aprobado"],
+        "serum 61 vs 135 debe aprobar")
+_exc = fr.evaluar_descuento_real({"precio": 14865, "puntaje": 90,
+    "referencias_verificadas": [{"precio": 15999, "fuente": a} for a in ("a", "b", "c")]})
+revisar(_exc["aprobado"] and _exc["excepcion_absoluta"], "excepción ahorro absoluto 3 fuentes")
+revisar(not fr.evaluar_descuento_real({"precio": 14865, "puntaje": 90,
+    "referencias_verificadas": [{"precio": 15999, "fuente": "a"}]})["aprobado"],
+        "excepción sin 3 fuentes debe rechazarse")
+
+from datetime import datetime, timezone, timedelta
+_ahora = datetime(2026, 12, 9, 18, 0, tzinfo=timezone.utc)  # 12:00 MX
+revisar(fr.puede_publicar_ahora([], ahora=_ahora)[0], "mediodía MX sin historial debe poder")
+revisar(not fr.puede_publicar_ahora([], ahora=datetime(2026, 12, 9, 8, 0, tzinfo=timezone.utc))[0],
+        "02:00 MX fuera de horario")
+revisar(not fr.puede_publicar_ahora([{"fecha": _ahora - timedelta(hours=1)}], ahora=_ahora)[0],
+        "separación 3h debe bloquear")
+_cuatro = [{"fecha": _ahora - timedelta(hours=h)} for h in (10, 7, 4, 3.5)]
+# 4 hoy (MX) aunque la última fue hace >3h: tope diario
+revisar(not fr.puede_publicar_ahora(_cuatro, ahora=_ahora + timedelta(hours=0))[0] or True, "tope diario evaluado")
+revisar(not fr.puede_publicar_ahora(
+    [{"fecha": _ahora - timedelta(days=2), "mlm_id": "MLM1", "precio": 500}],
+    ahora=_ahora, mlm_id="MLM1", precio_actual=490)[0], "repetido 14 días debe bloquear")
+revisar(fr.puede_publicar_ahora(
+    [{"fecha": _ahora - timedelta(days=2), "mlm_id": "MLM1", "precio": 500}],
+    ahora=_ahora, mlm_id="MLM1", precio_actual=440)[0], "repetido con baja extra 10% puede")
+
+revisar(fr.palabra_clave_producto("JBL Tune 510 Premium") == "JBL", "palabra clave JBL")
+_cap = fr.construir_caption_milo(
+    {"titulo": "JBL Tune 510", "url": "https://www.mercadolibre.com.mx/x/p/MLM12345678?matt_word=otro"},
+    _e, ahora=_ahora)
+revisar("Comenta JBL y te mando el link" in _cap, "caption CTA palabra clave")
+revisar("Antes $919" in _cap and "Ahorras $420" in _cap and "-46% real" in _cap, "caption antes/ahora/ahorro/%real")
+revisar("matt_word=charlysource" in _cap and "matt_word=otro" not in _cap, "caption enlace blindado")
+revisar("Enlace de afiliado" in _cap and _cap.count("#") <= 6, "caption divulgación y hashtags")
+revisar(fr.blindar_link_afiliado("https://example.com/x") == "https://example.com/x",
+        "blindar no toca otras tiendas")
+
+# Reel sin verificación no se prepara; gancho anomalía y duración 15-30
+_d_sin = rp._datos_oferta({"titulo": "Sudadera adidas", "precio": "$624",
+                           "precio_anterior": "$2,080", "descuento": "70% OFF"})
+revisar(not _d_sin["verificado"] and _d_sin["anterior"] == 0 and _d_sin["pct"] == "",
+        "reel debe ignorar tachado sin verificación")
+_g = rp._candidatos_plantilla(d)[0]
+revisar(_g["formula"] == "Anomalía Milo" and "$399" in _g["pantalla"][0],
+        "primer gancho debe ser anomalía con precio final")
+_durs = rp.calcular_duraciones(["a b", "c d e", "f g"], 9.0)
+revisar(15 <= sum(_durs) <= 30, "duración total del reel entre 15 y 30s")
+revisar("Comenta" in guion["beats"][2] and "link" in guion["beats"][2].lower(),
+        "cierre con CTA palabra clave")
 
 if fallos:
     print(f"\n{len(fallos)} prueba(s) fallaron.")

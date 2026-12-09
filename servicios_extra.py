@@ -68,7 +68,7 @@ def evaluar_historial_precio_ml(mlm_id: str, titulo: str, precio_actual: int, di
     - Registra la observación de precio del MLM_ID.
     - Si en los últimos N días estuvo más barato o igual, marca 'es_minimo_reciente': False.
     """
-    resultado = {"es_minimo_reciente": True, "minimo_previo": 0, "motivo": ""}
+    resultado = {"es_minimo_reciente": True, "minimo_previo": 0, "motivo": "", "referencia_historial": 0}
     if not mlm_id or precio_actual <= 0:
         return resultado
 
@@ -104,6 +104,11 @@ def evaluar_historial_precio_ml(mlm_id: str, titulo: str, precio_actual: int, di
         ws.append_row([ahora_str, mlm_id.upper(), precio_actual, titulo[:120]], value_input_option="USER_ENTERED")
 
         if precios_previos:
+            # Referencia habitual: mediana de 30 días (no el máximo ni el tachado).
+            ordenados = sorted(precios_previos)
+            n = len(ordenados)
+            resultado["referencia_historial"] = (
+                ordenados[n // 2] if n % 2 else (ordenados[n // 2 - 1] + ordenados[n // 2]) // 2)
             min_prev = min(precios_previos)
             resultado["minimo_previo"] = min_prev
             if precio_actual >= min_prev:
@@ -151,10 +156,10 @@ def _parsear_respuesta_grounding(texto_crudo: str) -> dict:
     limpio = re.sub(r"^```(?:json)?|```$", "", (texto_crudo or "").strip(), flags=re.MULTILINE).strip()
     match = re.search(r"\{.*\}", limpio, flags=re.DOTALL)
     if not match:
-        return {"es_oferta_real": True, "precio_referencia_web": None, "tienda": "", "motivo": "sin JSON"}
+        return {"es_oferta_real": False, "precio_referencia_web": None, "tienda": "", "motivo": "sin referencia verificable"}
     data = json.loads(match.group(0))
     return {
-        "es_oferta_real": bool(data.get("es_oferta_real", True)),
+        "es_oferta_real": bool(data.get("es_oferta_real", False)),
         "precio_referencia_web": data.get("precio_referencia_web"),
         "tienda": str(data.get("tienda_comparada") or "")[:40],
         "motivo": str(data.get("motivo") or "")[:100],
@@ -164,10 +169,10 @@ def _parsear_respuesta_grounding(texto_crudo: str) -> dict:
 def validar_oferta_con_grounding(titulo: str, precio_ml: int) -> dict:
     """
     Usa Google Search Grounding en Gemini para comprobar si el precio de Mercado Libre
-    es competitivo frente a otras tiendas en México. En duda o error, deja pasar.
+    es competitivo frente a otras tiendas en México. En duda o error NO hay referencia: el filtro real rechaza.
     """
     api_key = os.environ.get("GEMINI_API_KEY", "").strip()
-    defecto = {"es_oferta_real": True, "precio_referencia_web": None, "tienda": "", "motivo": ""}
+    defecto = {"es_oferta_real": False, "precio_referencia_web": None, "tienda": "", "motivo": "sin referencia verificable"}
     if not api_key or not titulo or precio_ml <= 0:
         return defecto
 
@@ -175,7 +180,8 @@ def validar_oferta_con_grounding(titulo: str, precio_ml: int) -> dict:
         f"Busca el precio actual en México (en pesos mexicanos MXN) de este producto:\n"
         f"\"{titulo}\"\n"
         f"Mercado Libre lo anuncia en ${precio_ml:,} MXN.\n"
-        f"Compara con Amazon México, Walmart, Liverpool o tiendas oficiales en México.\n"
+        f"Compara con Amazon México, Walmart, Liverpool o tiendas oficiales en México. "
+        f"precio_referencia_web debe ser el precio habitual actual del mismo producto y variante en otra tienda, no un precio de lista.\n"
         f"Si en otras tiendas cuesta igual o más barato que ${precio_ml:,} MXN, entonces NO es oferta real (es precio inflado).\n"
         f"Responde ÚNICAMENTE con un objeto JSON válido con estas claves:\n"
         f'{{"es_oferta_real": true, "precio_referencia_web": 0, "tienda_comparada": "nombre", "motivo": "máximo 12 palabras"}}'
@@ -193,7 +199,7 @@ def validar_oferta_con_grounding(titulo: str, precio_ml: int) -> dict:
             timeout=25,
         )
         if not res.ok:
-            print(f"[GROUNDING] Aviso Gemini HTTP {res.status_code} (se deja pasar)")
+            print(f"[GROUNDING] Aviso Gemini HTTP {res.status_code} (sin referencia)")
             return defecto
 
         candidatos = res.json().get("candidates") or []
@@ -201,7 +207,7 @@ def validar_oferta_con_grounding(titulo: str, precio_ml: int) -> dict:
         texto = "".join(p.get("text", "") for p in partes).strip()
         return _parsear_respuesta_grounding(texto)
     except Exception as e:
-        print(f"[GROUNDING] Aviso validando precio web (se deja pasar): {type(e).__name__}")
+        print(f"[GROUNDING] Aviso validando precio web (sin referencia): {type(e).__name__}")
         return defecto
 
 

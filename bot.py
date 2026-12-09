@@ -28,6 +28,12 @@ from monetizacion_yt import (
     enviar_borrador_facebook,
     subir_youtube_short,
 )
+from filtro_real import (
+    blindar_link_afiliado as _blindar_link_central,
+    evaluar_descuento_real,
+    palabra_clave_producto,
+    puede_publicar_ahora,
+)
 
 TOKEN = os.environ.get("TELEGRAM_TOKEN", "").strip()
 CANAL = "@RadarDescuentosMX247"
@@ -36,10 +42,10 @@ MATT_TOOL = "29165755"
 
 ARCHIVO_HISTORIAL = "publicados.txt"
 MAX_LINEAS_HISTORIAL = 2000
-MAX_POSTS_POR_EJECUCION = 5
+MAX_POSTS_POR_EJECUCION = 1  # separación 3h / máx 4 al día (filtro_real)
 MAX_LISTADOS_POR_EJECUCION = 1
-MAX_POSTS_IG_POR_EJECUCION = 2
-MAX_VALIDACIONES_GROUNDING = 2
+MAX_POSTS_IG_POR_EJECUCION = 1
+MAX_VALIDACIONES_GROUNDING = 10  # referencia habitual obligatoria por candidato
 MAX_CANDIDATAS = 30
 PRESUPUESTO_BUSQUEDA_SEG = 240
 NICHOS_EXPERIMENTO = ("tecnologia", "cuidado_personal")
@@ -253,32 +259,21 @@ def destino_publicable(url, tier):
 
 
 def blindar_link_afiliado(url_destino):
+    """Delega en la función centralizada de filtro_real (matt_word fijo,
+    matt_tool solo porque la configuración del proyecto lo declara)."""
     try:
         limpia = desempaquetar_url(url_destino)
         if not limpia:
             return ""
         partes = urlparse(limpia)
         host = (partes.netloc or "").lower()
-
         if not (host == "mercadolibre.com.mx" or host.endswith(".mercadolibre.com.mx")):
             return ""
-
-        params_previos = parse_qs(partes.query, keep_blank_values=False)
-        params_limpios = {
-            k: v for k, v in params_previos.items()
-            if k.lower() not in PARAMS_A_LIMPIAR
-        }
-        params_limpios["matt_word"] = [MATT_WORD]
-        params_limpios["matt_tool"] = [MATT_TOOL]
-
-        return urlunparse((
-            "https",
-            host,
-            quote(partes.path or "/", safe="/-_.~%"),
-            "",
-            urlencode(params_limpios, doseq=True),
-            ""
-        ))
+        params = {k: v for k, v in parse_qs(partes.query, keep_blank_values=False).items()
+                  if k.lower() not in PARAMS_A_LIMPIAR}
+        sin_rastreo = urlunparse(("https", host, quote(partes.path or "/", safe="/-_.~%"),
+                                  "", urlencode(params, doseq=True), ""))
+        return _blindar_link_central(sin_rastreo, matt_tool=MATT_TOOL)
     except ValueError:
         return ""
 
@@ -536,7 +531,7 @@ def _extraer_datos_html_ml(url_producto: str) -> dict:
         if m_orig:
             orig_fmt = formatear_precio_mxn(m_orig.group(1))
             if orig_fmt:
-                datos["precio_anterior"] = orig_fmt
+                datos["precio_tachado"] = orig_fmt  # tachado del vendedor: NO es referencia
     except Exception as e:
         print(f"Aviso leyendo metadatos HTML ML: {type(e).__name__}")
 
@@ -570,13 +565,15 @@ def enriquecer_oferta_con_ml(oferta: dict) -> dict:
                     oferta["precio"] = precio_fmt
                     api_ok = True
 
+                # original_price = precio tachado del vendedor. Se guarda solo
+                # como dato anunciado; jamás como referencia ni descuento.
                 original_price = data.get("original_price")
                 price = data.get("price")
                 if original_price and price and float(original_price) > float(price):
                     pct = round((1 - (float(price) / float(original_price))) * 100)
                     if 1 <= pct <= 95:
-                        oferta["descuento"] = f"{pct}% OFF"
-                        oferta["precio_anterior"] = formatear_precio_mxn(original_price)
+                        oferta["descuento_anunciado"] = f"{pct}% OFF"
+                        oferta["precio_tachado"] = formatear_precio_mxn(original_price)
 
                 pictures = data.get("pictures") or []
                 if isinstance(pictures, list) and pictures:
@@ -593,22 +590,22 @@ def enriquecer_oferta_con_ml(oferta: dict) -> dict:
             oferta["imagen"] = datos_html["imagen"]
             oferta["imagen_fuente"] = "og"
         if not api_ok:
-            for campo in ("titulo", "precio", "precio_anterior"):
+            for campo in ("titulo", "precio", "precio_tachado"):
                 if datos_html.get(campo):
                     oferta[campo] = datos_html[campo]
-            p_act = _a_pesos(oferta.get("precio"))
-            p_ant = _a_pesos(oferta.get("precio_anterior"))
-            if p_ant > p_act > 0:
-                pct = round((1 - (p_act / p_ant)) * 100)
-                if 1 <= pct <= 95:
-                    oferta["descuento"] = f"{pct}% OFF"
+            # Sin cálculo de descuento desde el tachado: eso lo decide
+            # evaluar_descuento_real() contra referencia habitual verificada.
+            pass
 
     return oferta
 
 
 def blindar_datos_oferta(oferta: dict) -> dict:
     precio_rss = _a_pesos(oferta.get("precio"))
-    descuento_rss = oferta.get("descuento") or ""
+    descuento_rss = oferta.get("descuento_anunciado") or oferta.get("descuento") or ""
+    oferta["descuento_anunciado"] = descuento_rss
+    oferta["descuento"] = ""  # solo descuento real verificado
+    oferta["precio_anterior"] = ""
 
     if _oferta_tiene_desajuste_cupon_url(oferta.get("titulo") or "", oferta.get("url") or ""):
         oferta["descartar"] = "el título de cupón/promo no coincide con la ruta del producto"
@@ -634,9 +631,9 @@ def blindar_datos_oferta(oferta: dict) -> dict:
         return oferta
     if (
         precio_rss and precio_actual and abs(precio_actual - precio_rss) > precio_rss * 0.10
-        and not oferta.get("precio_anterior") and descuento_rss and oferta.get("descuento") == descuento_rss
+        and descuento_rss
     ):
-        oferta["descuento"] = ""
+        oferta["descuento_anunciado"] = ""
 
     imagen_actual = normalizar_url(oferta.get("imagen") or "")
     if imagen_actual and _imagen_es_valida(imagen_actual):
@@ -905,7 +902,8 @@ def buscar_ofertas_filtradas(publicados=None):
                 "titulo": titulo,
                 "precio": precio,
                 "precio_anterior": "",
-                "descuento": descuento,
+                "descuento": "",
+                "descuento_anunciado": descuento,
                 "url": url_afiliado,
                 "imagen": imagen,
                 "imagen_fuente": "rss" if imagen else "",
@@ -921,7 +919,7 @@ def buscar_ofertas_filtradas(publicados=None):
             "pero 0 enlaces resolvieron. Posible bloqueo HTTP o cambio de redirección."
         )
 
-    ofertas.sort(key=lambda x: (x["tier"], 0 if x["descuento"] else 1))
+    ofertas.sort(key=lambda x: (x["tier"], 0 if x["descuento_anunciado"] else 1))
     return ofertas
 
 
@@ -971,8 +969,9 @@ def _telegram_post(metodo, payload, intentos=2):
 def construir_caption_telegram(oferta):
     titulo = escapar_html(_recortar_texto(limpiar_titulo_simple(oferta.get("titulo") or ""), 180))
     precio = (oferta.get("precio") or "").strip()
-    anterior = (oferta.get("precio_anterior") or "").strip()
-    descuento = (oferta.get("descuento") or "").strip()
+    # Solo valores reales verificados; nunca el tachado ni el % del RSS.
+    anterior = (oferta.get("precio_anterior") or "").strip() if oferta.get("descuento_real_verificado") else ""
+    descuento = (oferta.get("descuento") or "").strip() if oferta.get("descuento_real_verificado") else ""
     etiqueta = "OFERTA DIRECTA" if oferta.get("tier") == 1 else "OFERTA DESTACADA"
 
     if precio:
@@ -986,9 +985,10 @@ def construir_caption_telegram(oferta):
         lineas.append(f"Antes: <s>{escapar_html(anterior)}</s> | Ahora: <b>{escapar_html(precio)}</b>")
         if descuento:
             lineas.append(f"Ahorras ${p_antes - p_ahora:,} ({escapar_html(descuento)})")
-    elif descuento:
-        lineas.append("")
-        lineas.append(f"Descuento: <b>{escapar_html(descuento)}</b>")
+    if oferta.get("condiciones"):
+        lineas.append(escapar_html(str(oferta["condiciones"])))
+    if oferta.get("fecha_verificacion"):
+        lineas.append(f"<i>Precio verificado: {escapar_html(str(oferta['fecha_verificacion']))} (centro de México).</i>")
 
     lineas.extend([
         "",
@@ -1041,7 +1041,7 @@ def publicar_en_telegram(oferta):
 
 def elegir_para_reel(publicadas, maximo):
     conteo = contar_reels_por_nicho()
-    pool = [o for o in publicadas if o.get("tier") == 1 and o.get("precio")]
+    pool = [o for o in publicadas if o.get("tier") == 1 and o.get("precio") and o.get("descuento_real_verificado")]
     elegidas = []
 
     while pool and len(elegidas) < maximo:
@@ -1050,7 +1050,7 @@ def elegir_para_reel(publicadas, maximo):
             return (
                 0 if nicho in NICHOS_EXPERIMENTO else 1,
                 conteo.get(nicho, 0),
-                0 if o.get("descuento") else 1,
+                0 if o.get("descuento_real") else 1,
             )
         mejor = min(pool, key=clave)
         elegidas.append(mejor)
@@ -1060,20 +1060,45 @@ def elegir_para_reel(publicadas, maximo):
 
 
 def _porcentaje_descuento_num(oferta: dict) -> int:
-    m = re.search(r"(\d{1,2})\s*%", oferta.get("descuento") or "")
-    if m:
-        return int(m.group(1))
-    p_act = _a_pesos(oferta.get("precio"))
-    p_ant = _a_pesos(oferta.get("precio_anterior"))
-    if p_ant > p_act > 0:
-        return round((1 - (p_act / p_ant)) * 100)
+    """Solo el descuento real verificado; nunca tachado/RSS."""
+    if oferta.get("descuento_real") is not None:
+        return int(round(float(oferta["descuento_real"])))
     return 0
+
+
+def _publicaciones_recientes():
+    """Historial para tope diario/separación/repetidos (reels_log.csv)."""
+    import csv as _csv
+    from datetime import datetime as _dt, timezone as _tz
+    filas = []
+    try:
+        with open("reels_log.csv", newline="", encoding="utf-8") as f:
+            for fila in _csv.DictReader(f):
+                try:
+                    fecha = _dt.strptime((fila.get("fecha_utc") or "").strip(),
+                                         "%Y-%m-%d %H:%M").replace(tzinfo=_tz.utc)
+                except ValueError:
+                    continue
+                filas.append({"fecha": fecha, "mlm_id": fila.get("mlm_id") or "",
+                              "precio": _a_pesos(fila.get("precio"))})
+    except OSError:
+        pass
+    return filas
 
 
 def main(solo_comentarios: bool = False):
     if solo_comentarios:
         respuestas_ig = responder_comentarios_pendientes()
         print(f"Revisión rápida terminada. Respuestas comentarios: {respuestas_ig}")
+        return
+
+    # Puerta editorial: horario 09-21 MX, máx 4/día, separación 3h.
+    historial_pub = _publicaciones_recientes()
+    puede, motivo_puerta = puede_publicar_ahora(historial_pub)
+    if not puede:
+        print(f"Sin publicación: {motivo_puerta}.")
+        respuestas_ig = responder_comentarios_pendientes()
+        print(f"Ejecución terminada. Respuestas comentarios: {respuestas_ig}")
         return
 
     publicados = cargar_publicados()
@@ -1086,8 +1111,8 @@ def main(solo_comentarios: bool = False):
     for oferta in ofertas:
         if len(nuevas) >= MAX_POSTS_POR_EJECUCION:
             break
-        if oferta["tier"] == 2 and listados >= MAX_LISTADOS_POR_EJECUCION:
-            continue
+        if oferta["tier"] != 1:
+            continue  # listados sin producto exacto no tienen referencia verificable
 
         guid, mlm_id = oferta["guid"], oferta["mlm_id"]
         if guid in publicados or (mlm_id and mlm_id in publicados):
@@ -1107,27 +1132,46 @@ def main(solo_comentarios: bool = False):
             continue
 
         precio_num = _a_pesos(oferta.get("precio"))
-        if oferta["tier"] == 1 and mlm_id and precio_num > 0:
-            hist = evaluar_historial_precio_ml(mlm_id, oferta.get("titulo") or "", precio_num)
-            if not hist["es_minimo_reciente"]:
-                print(f"Descartada por historial Sheets: {hist['motivo']} -> {oferta['titulo']}")
-                guardar_publicado(guid)
-                publicados.add(guid)
-                continue
+        if not precio_num:
+            continue
+        puede, motivo_rep = puede_publicar_ahora(
+            historial_pub, mlm_id=mlm_id, precio_actual=precio_num)
+        if not puede:
+            print(f"Descartada ({motivo_rep}): {oferta['titulo']}")
+            continue
 
-        if oferta["tier"] == 1 and precio_num > 0 and groundings_usados < MAX_VALIDACIONES_GROUNDING:
+        referencias = list(oferta.get("referencias_verificadas") or [])
+        if mlm_id:
+            hist = evaluar_historial_precio_ml(mlm_id, oferta.get("titulo") or "", precio_num)
+            if hist.get("referencia_historial"):
+                referencias.append({"precio": hist["referencia_historial"],
+                                    "fuente": "historial 30 días"})
+        if groundings_usados < MAX_VALIDACIONES_GROUNDING:
             groundings_usados += 1
             verif = validar_oferta_con_grounding(oferta.get("titulo") or "", precio_num)
-            if not verif.get("es_oferta_real", True):
-                print(f"Descartada por Grounding Web ({verif.get('motivo')}): {oferta['titulo']}")
-                guardar_publicado(guid)
-                publicados.add(guid)
-                continue
+            if verif.get("precio_referencia_web"):
+                referencias.append({"precio": verif["precio_referencia_web"],
+                                    "fuente": verif.get("tienda") or "web"})
+        oferta["referencias_verificadas"] = referencias
+
+        evaluacion = evaluar_descuento_real(oferta)
+        if not evaluacion["aprobado"]:
+            # No se marca publicada: puede reintentarse si aparece referencia.
+            print(f"Descartada por filtro real ({evaluacion['motivo']}): {oferta['titulo']}")
+            continue
+        from datetime import datetime as _dt
+        from filtro_real import TZ_MX as _TZ, fmt_pesos as _fmt
+        oferta["descuento_real_verificado"] = True
+        oferta["descuento_real"] = evaluacion["pct_real"]
+        oferta["descuento"] = f"{evaluacion['pct_real']:.0f}% OFF"
+        oferta["precio_anterior"] = _fmt(evaluacion["referencia"])
+        oferta["precio_referencia_real"] = evaluacion["referencia"]
+        oferta["ahorro_real"] = evaluacion["ahorro"]
+        oferta["palabra_clave"] = palabra_clave_producto(oferta.get("titulo") or "")
+        oferta["fecha_verificacion"] = _dt.now(_TZ).strftime("%d/%m/%Y %H:%M")
 
         oferta["nicho"] = detectar_nicho_oferta(oferta.get("titulo") or "", oferta.get("url") or "")
         nuevas.append(oferta)
-        if oferta["tier"] == 2:
-            listados += 1
 
     publicadas_sesion = []
     for oferta in nuevas:
