@@ -72,6 +72,7 @@ revisar(rp._normalizar_descuento("120%") == "", "descuento fuera de rango")
 oferta = {
     "titulo": "Audífonos Inalámbricos Bluetooth Xiaomi Redmi Buds 6 Play",
     "precio": "$399",
+    "precio_fuente": "api_ml",
     "precio_referencia_real": 599,
     "descuento_real": 33.4,
     "descuento_real_verificado": True,
@@ -257,7 +258,8 @@ revisar(ws_deseos_rev.filas[2][8] == "ACTIVO", "el deseo con precio mayor debe s
 
 # --- Filtro de descuento real (filtro_real) ---
 def _ev(**kw):
-    base = {"titulo": "JBL Tune 510", "precio": 499, "url": "https://www.mercadolibre.com.mx/x/p/MLM12345678"}
+    base = {"titulo": "JBL Tune 510", "precio": 499, "precio_fuente": "api_ml",
+            "url": "https://www.mercadolibre.com.mx/x/p/MLM12345678"}
     base.update(kw); return fr.evaluar_descuento_real(base)
 
 revisar(not _ev(precio_anterior=1500, descuento_anunciado="70% OFF")["aprobado"],
@@ -265,20 +267,20 @@ revisar(not _ev(precio_anterior=1500, descuento_anunciado="70% OFF")["aprobado"]
 revisar(not _ev(referencias_verificadas=[{"precio": 919, "fuente": "Walmart"}],
                 descuento_anunciado="75% OFF")["aprobado"],
         "anunciado >70% va a revisión, no se publica")
-_e = _ev(referencias_verificadas=[{"precio": 919, "fuente": "Walmart"}])
-revisar(_e["aprobado"] and abs(_e["pct_real"] - 45.7) < 0.2, "JBL 499 vs 919 real debe aprobar")
+_e = _ev(referencias_verificadas=[{"precio": 1100, "fuente": "Walmart"}])
+revisar(_e["aprobado"] and abs(_e["pct_real"] - 54.5) < 0.2, "JBL 499 vs 1100 (54.5%) debe aprobar")
+revisar(not _ev(referencias_verificadas=[{"precio": 919, "fuente": "Walmart"}])["aprobado"],
+        "45.7% real < 50% debe rechazarse sin excepción")
 revisar(not _ev(precio=1778, referencias_verificadas=[{"precio": 1811, "fuente": "ML"}])["aprobado"],
         "descuento real <=15% debe rechazarse")
 revisar(not _ev(precio=624, referencias_verificadas=[{"precio": 799, "fuente": "web"}])["aprobado"],
-        "624 vs 799 (21.9%) no cumple umbral 30% de su rango")
+        "624 vs 799 (21.9%) < 50% debe rechazarse")
 revisar(_ev(precio=61, referencias_verificadas=[{"precio": 135, "fuente": "web"}])["aprobado"],
         "serum 61 vs 135 debe aprobar")
-_exc = fr.evaluar_descuento_real({"precio": 14865, "puntaje": 90,
+_exc = fr.evaluar_descuento_real({"precio": 14865, "precio_fuente": "api_ml", "puntaje": 90,
     "referencias_verificadas": [{"precio": 15999, "fuente": a} for a in ("a", "b", "c")]})
-revisar(_exc["aprobado"] and _exc["excepcion_absoluta"], "excepción ahorro absoluto 3 fuentes")
-revisar(not fr.evaluar_descuento_real({"precio": 14865, "puntaje": 90,
-    "referencias_verificadas": [{"precio": 15999, "fuente": "a"}]})["aprobado"],
-        "excepción sin 3 fuentes debe rechazarse")
+revisar(not _exc["aprobado"] and not _exc["excepcion_absoluta"],
+        "sin excepción por ahorro absoluto bajo 50%")
 
 from datetime import datetime, timezone, timedelta
 _ahora = datetime(2026, 12, 9, 18, 0, tzinfo=timezone.utc)  # 12:00 MX
@@ -302,7 +304,7 @@ _cap = fr.construir_caption_milo(
     {"titulo": "JBL Tune 510", "url": "https://www.mercadolibre.com.mx/x/p/MLM12345678?matt_word=otro"},
     _e, ahora=_ahora)
 revisar("Comenta JBL y te mando el link" in _cap, "caption CTA palabra clave")
-revisar("Antes $919" in _cap and "Ahorras $420" in _cap and "-46% real" in _cap, "caption antes/ahora/ahorro/%real")
+revisar("Antes $1,100" in _cap and "Ahorras $601" in _cap and "-55% real" in _cap, "caption antes/ahora/ahorro/%real")
 revisar("matt_word=charlysource" in _cap and "matt_word=otro" not in _cap, "caption enlace blindado")
 revisar("Enlace de afiliado" in _cap and _cap.count("#") <= 6, "caption divulgación y hashtags")
 revisar(fr.blindar_link_afiliado("https://example.com/x") == "https://example.com/x",
@@ -406,6 +408,78 @@ for _titulo, _cat in [
 ]:
     revisar(rp._categoria_dibujo_producto(_titulo) == _cat,
             f"categoria dibujo '{_titulo}' debía ser {_cat}")
+
+
+# --- Regresiones UGREEN 2026-12-17: cupón RSS no es precio ---
+revisar(not _ev(precio=600, referencias_verificadas=[{"precio": 5360, "fuente": "web"}])["aprobado"],
+        "UGREEN 5360->600 (-89% real) debe rechazarse por >70%")
+revisar(not _ev(precio=600, precio_fuente="rss_no_verificado",
+                referencias_verificadas=[{"precio": 1200, "fuente": "web"}])["aprobado"],
+        "precio solo RSS/título/cupón debe rechazarse")
+revisar(not _ev(precio=600, precio_fuente="",
+                referencias_verificadas=[{"precio": 1200, "fuente": "web"}])["aprobado"],
+        "sin precio estructurado debe rechazarse")
+revisar(not _ev(precio=1200, referencias_verificadas=[{"precio": 1100, "fuente": "web"}])["aprobado"],
+        "ahora >= antes debe rechazarse")
+_oferta_cupon = bot.blindar_datos_oferta({
+    "tier": 1, "titulo": "Cupones del Día $600", "precio": "$600",
+    "url": "https://www.mercadolibre.com.mx/nasync-ugreen-intel-n100/p/MLM69962978?matt_word=charlysource",
+    "mlm_id": "MLM69962978", "imagen": ""})
+revisar(bool(_oferta_cupon.get("descartar")), "título cupón debe descartarse antes de publicar")
+with patch.object(bot, "enriquecer_oferta_con_ml", lambda o: o):
+    _sin_estructurado = bot.blindar_datos_oferta({
+        "tier": 1, "titulo": "Audífonos JBL Tune 510", "precio": "$600",
+        "url": "https://www.mercadolibre.com.mx/audifonos-jbl-tune-510/p/MLM12345678?matt_word=charlysource",
+        "mlm_id": "MLM12345678", "imagen": ""})
+revisar(bool(_sin_estructurado.get("descartar")) and not _sin_estructurado.get("precio"),
+        "sin precio estructurado tras enriquecer debe descartarse")
+revisar(bot.elegir_para_reel([{"tier": 1, "precio": "$600", "precio_fuente": "api_ml",
+    "descuento_real_verificado": True, "nicho": "general"}], 1) == [],
+    "nicho general no debe elegirse para reel")
+revisar(bot.detectar_nicho_oferta("Perfume Montblanc Explorer 100 ml") == "belleza",
+        "perfume debe ser belleza")
+revisar(bot.detectar_nicho_oferta("Licuadora Oster 1.5 litros") == "hogar",
+        "licuadora debe ser hogar")
+# Separación 15 min y quinta del día
+from datetime import datetime as _dt3, timezone as _tz3, timedelta as _td3
+_mediodia = _dt3(2026, 12, 17, 18, 0, tzinfo=_tz3.utc)  # 12:00 MX
+revisar(not fr.puede_publicar_ahora([{"fecha": _mediodia - _td3(minutes=15)}], ahora=_mediodia)[0],
+        "segunda oferta a 15 min debe bloquearse")
+_cinco = [{"fecha": _mediodia - _td3(hours=h)} for h in (3, 6, 9, 12)]
+# 12h antes es 00:00 MX del mismo día: 4 hoy, la quinta se bloquea por tope
+revisar(not fr.puede_publicar_ahora(_cinco, ahora=_mediodia)[0],
+        "quinta oferta del día debe bloquearse")
+revisar(not fr.puede_publicar_ahora(None, ahora=_mediodia)[0],
+        "historial no verificable debe bloquear (fail-closed)")
+revisar(not fr.puede_publicar_ahora([{"fecha": "no-es-fecha"}], ahora=_mediodia)[0],
+        "historial corrupto debe bloquear (fail-closed)")
+# Estado compartido: falta/corrupto levanta; válido cuenta a Milo
+with _tempfile.TemporaryDirectory() as _tmp2:
+    _log = _os.path.join(_tmp2, "reels_log.csv")
+    with open(_log, "w", encoding="utf-8") as _f:
+        _f.write("fecha_utc,nicho,mlm_id,formula,puntaje,gancho,precio,descuento,media_id,titulo,url\n")
+    _comp = _os.path.join(_tmp2, "ofertas_publicadas.json")
+    try:
+        bot._publicaciones_recientes(_log, _comp); _falta_ok = False
+    except Exception:
+        _falta_ok = True
+    revisar(_falta_ok, "estado compartido ausente debe bloquear (fail-closed)")
+    with open(_comp, "w", encoding="utf-8") as _f:
+        _f.write("{corrupto")
+    try:
+        bot._publicaciones_recientes(_log, _comp); _corrupto_ok = False
+    except Exception:
+        _corrupto_ok = True
+    revisar(_corrupto_ok, "estado compartido corrupto debe bloquear (fail-closed)")
+    with open(_comp, "w", encoding="utf-8") as _f:
+        _json.dump({"version": 1, "publicaciones": []}, _f)
+    fr.registrar_publicacion_compartida(
+        {"mlm_id": "MLM16141387", "precio": 829, "titulo": "Montblanc Explorer",
+         "url": "https://www.mercadolibre.com.mx/x/p/MLM16141387?matt_word=charlysource"},
+        origen="milo", ahora=_mediodia - _td3(minutes=15), ruta=_comp)
+    _hist = bot._publicaciones_recientes(_log, _comp)
+    revisar(len(_hist) == 1 and not fr.puede_publicar_ahora(_hist, ahora=_mediodia)[0],
+            "publicación de Milo en estado compartido debe contar para separación")
 
 if fallos:
     print(f"\n{len(fallos)} prueba(s) fallaron.")

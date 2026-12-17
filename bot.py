@@ -29,10 +29,13 @@ from monetizacion_yt import (
     subir_youtube_short,
 )
 from filtro_real import (
+    FUENTES_PRECIO_VALIDAS,
     blindar_link_afiliado as _blindar_link_central,
+    cargar_publicaciones_compartidas,
     evaluar_descuento_real,
     palabra_clave_producto,
     puede_publicar_ahora,
+    registrar_publicacion_compartida,
 )
 
 TOKEN = os.environ.get("TELEGRAM_TOKEN", "").strip()
@@ -48,7 +51,8 @@ MAX_POSTS_IG_POR_EJECUCION = 1
 MAX_VALIDACIONES_GROUNDING = 10  # referencia habitual obligatoria por candidato
 MAX_CANDIDATAS = 30
 PRESUPUESTO_BUSQUEDA_SEG = 240
-NICHOS_EXPERIMENTO = ("tecnologia", "cuidado_personal")
+NICHOS_EXPERIMENTO = ("tecnologia", "cuidado_personal", "hogar", "belleza")
+NICHOS_PERMITIDOS = frozenset(NICHOS_EXPERIMENTO)
 
 RSS_URLS = [
     "https://www.promodescuentos.com/rss",
@@ -138,6 +142,21 @@ PALABRAS_NICHO_CUIDADO = (
     "crema facial", "hidratante facial", "contorno de ojos",
     "cuidado facial", "cuidado de la piel", "skincare",
     "bálsamo labial", "balsamo labial", "desodorante", "antitranspirante",
+)
+
+PALABRAS_NICHO_HOGAR = (
+    "licuadora", "freidora", "aspiradora", "procesador de alimentos",
+    "cafetera", "microondas", "refrigerador", "lavadora", "sartén", "sarten",
+    "olla", "batidora", "ventilador", "aire acondicionado", "colchón", "colchon",
+    "silla ergonómica", "silla ergonomica", "escritorio", "lámpara", "lampara",
+    "purificador de aire", "humidificador", "plancha de ropa",
+)
+PALABRAS_NICHO_BELLEZA = (
+    "perfume", "fragancia", "eau de parfum", "eau de toilette", "loción corporal",
+    "locion corporal", "shampoo", "champú", "maquillaje", "labial", "rímel",
+    "rimel", "base de maquillaje", "crema corporal", "aceite capilar",
+    "mascarilla capilar", "depiladora", "afeitadora", "secadora de cabello",
+    "plancha de cabello", "cepillo eléctrico", "cepillo electrico",
 )
 
 PATRON_PROTECCION_SOLAR = re.compile(r"(?<!\d)(?<!\d\s)(?:fps|spf)\s*[-:]?\s*\d{2,3}\+?(?!\d)")
@@ -381,6 +400,30 @@ def _oferta_tiene_desajuste_cupon_url(titulo: str, url: str) -> bool:
     return not any(p in slug_url for p in palabras_tit)
 
 
+
+_PATRON_TITULO_CUPON = re.compile(
+    r"\b(?:cup[oó]n(?:es)?|bonificaci[oó]n|cashback|reembolso|"
+    r"meses\s+sin\s+intereses|msi)\b", re.IGNORECASE)
+
+
+def _es_titulo_cupon(titulo: str) -> bool:
+    return bool(_PATRON_TITULO_CUPON.search(titulo or ""))
+
+
+def _titulo_coincide_url(titulo: str, url: str) -> bool:
+    """Al menos un token significativo del título debe estar en el slug."""
+    slug = (urlparse(url or "").path or "").lower().replace("-", " ")
+    slug_norm = unicodedata.normalize("NFKD", slug).encode("ascii", "ignore").decode()
+    tit_norm = unicodedata.normalize("NFKD", (titulo or "").lower()).encode("ascii", "ignore").decode()
+    stop = {"para", "con", "sin", "del", "las", "los", "una", "uno", "mercado",
+            "libre", "oferta", "nuevo", "nueva", "original", "color", "negro",
+            "blanco", "gris", "azul", "rojo", "dia", "dias"}
+    tokens = [t for t in re.findall(r"[a-z0-9]{3,}", tit_norm) if t not in stop]
+    if not tokens:
+        return False
+    return any(t in slug_norm for t in tokens)
+
+
 def formatear_precio_mxn(valor):
     try:
         num = float(str(valor).replace(",", "").strip())
@@ -535,6 +578,9 @@ def _extraer_datos_html_ml(url_producto: str) -> dict:
     except Exception as e:
         print(f"Aviso leyendo metadatos HTML ML: {type(e).__name__}")
 
+    if datos.get("precio"):
+        # JSON-LD / meta product:price / state price+currency: estructurado.
+        datos["precio_fuente"] = "ficha_estructurada"
     return datos
 
 
@@ -563,6 +609,7 @@ def enriquecer_oferta_con_ml(oferta: dict) -> dict:
                 precio_fmt = formatear_precio_mxn(data.get("price"))
                 if precio_fmt:
                     oferta["precio"] = precio_fmt
+                    oferta["precio_fuente"] = "api_ml"
                     api_ok = True
 
                 # original_price = precio tachado del vendedor. Se guarda solo
@@ -590,7 +637,7 @@ def enriquecer_oferta_con_ml(oferta: dict) -> dict:
             oferta["imagen"] = datos_html["imagen"]
             oferta["imagen_fuente"] = "og"
         if not api_ok:
-            for campo in ("titulo", "precio", "precio_tachado"):
+            for campo in ("titulo", "precio", "precio_tachado", "precio_fuente"):
                 if datos_html.get(campo):
                     oferta[campo] = datos_html[campo]
             # Sin cálculo de descuento desde el tachado: eso lo decide
@@ -601,14 +648,26 @@ def enriquecer_oferta_con_ml(oferta: dict) -> dict:
 
 
 def blindar_datos_oferta(oferta: dict) -> dict:
+    # El precio RSS/título/cupón JAMÁS es precio final: se guarda solo para
+    # detectar bait y se borra antes de enriquecer. Sin precio estructurado
+    # de API ML o ficha, la oferta se descarta (fail-closed).
     precio_rss = _a_pesos(oferta.get("precio"))
     descuento_rss = oferta.get("descuento_anunciado") or oferta.get("descuento") or ""
+    oferta["precio_rss_no_verificado"] = precio_rss
+    oferta["precio"] = ""
+    oferta["precio_fuente"] = ""
     oferta["descuento_anunciado"] = descuento_rss
     oferta["descuento"] = ""  # solo descuento real verificado
     oferta["precio_anterior"] = ""
 
+    if _es_titulo_cupon(oferta.get("titulo") or ""):
+        oferta["descartar"] = "título de cupón/bonificación: no es un producto"
+        return oferta
     if _oferta_tiene_desajuste_cupon_url(oferta.get("titulo") or "", oferta.get("url") or ""):
         oferta["descartar"] = "el título de cupón/promo no coincide con la ruta del producto"
+        return oferta
+    if not _titulo_coincide_url(oferta.get("titulo") or "", oferta.get("url") or ""):
+        oferta["descartar"] = "el título no coincide con la ruta del producto"
         return oferta
 
     oferta["titulo"] = _ajustar_cantidad_contradictoria(
@@ -620,20 +679,30 @@ def blindar_datos_oferta(oferta: dict) -> dict:
         oferta.get("titulo") or "",
         oferta.get("url") or "",
     )
+    if _es_titulo_cupon(oferta.get("titulo") or ""):
+        oferta["descartar"] = "título de cupón/bonificación tras enriquecer"
+        return oferta
+    if not _titulo_coincide_url(oferta.get("titulo") or "", oferta.get("url") or ""):
+        oferta["descartar"] = "el título enriquecido no coincide con la ruta del producto"
+        return oferta
+    if oferta.get("precio_fuente") not in FUENTES_PRECIO_VALIDAS:
+        oferta["precio"] = ""
+        oferta["descartar"] = "sin precio estructurado de API ML/ficha: no publicar"
+        return oferta
 
     precio_limpio = _normalizar_precio_visible(oferta.get("precio") or "")
     if precio_limpio:
         oferta["precio"] = precio_limpio
 
     precio_actual = _a_pesos(oferta.get("precio"))
-    if precio_rss and precio_actual and precio_actual > precio_rss * 1.10:
-        oferta["descartar"] = f"el precio actual (${precio_actual:,}) supera al de la oferta (${precio_rss:,})"
+    if not precio_actual:
+        oferta["descartar"] = "sin precio estructurado de API ML/ficha: no publicar"
         return oferta
-    if (
-        precio_rss and precio_actual and abs(precio_actual - precio_rss) > precio_rss * 0.10
-        and descuento_rss
-    ):
-        oferta["descuento_anunciado"] = ""
+    if precio_rss and abs(precio_actual - precio_rss) > precio_rss * 0.10:
+        oferta["descartar"] = (
+            f"el precio estructurado (${precio_actual:,}) difiere >10% del "
+            f"anunciado en RSS (${precio_rss:,}): posible cupón/bait")
+        return oferta
 
     imagen_actual = normalizar_url(oferta.get("imagen") or "")
     if imagen_actual and _imagen_es_valida(imagen_actual):
@@ -686,12 +755,14 @@ def detectar_nicho_oferta(titulo: str, url: str = "") -> str:
     tech = _contar_coincidencias(texto, PALABRAS_NICHO_TECH)
     if PATRON_DATO_TECNICO.search(texto):
         tech += 1
-
-    if cuidado > tech:
-        return "cuidado_personal"
-    if tech > cuidado:
-        return "tecnologia"
-    return "general"
+    puntajes = {
+        "tecnologia": tech,
+        "cuidado_personal": cuidado,
+        "hogar": _contar_coincidencias(texto, PALABRAS_NICHO_HOGAR),
+        "belleza": _contar_coincidencias(texto, PALABRAS_NICHO_BELLEZA),
+    }
+    mejor = max(puntajes, key=lambda k: puntajes[k])
+    return mejor if puntajes[mejor] > 0 else "general"
 
 
 def buscar_permalink_ml_api(consulta):
@@ -849,7 +920,7 @@ def buscar_ofertas_filtradas(publicados=None):
                 continue
             vistos_guid.add(guid)
 
-            if re.search(r"(?i)^\s*(?:cup[oó]n\s+de\b|bonificaci[oó]n\b)", limpiar_titulo_simple(titulo)):
+            if _es_titulo_cupon(titulo):
                 stats["cupon"] += 1
                 continue
 
@@ -901,6 +972,7 @@ def buscar_ofertas_filtradas(publicados=None):
                 "origen": origen,
                 "titulo": titulo,
                 "precio": precio,
+                "precio_fuente": "rss_no_verificado",
                 "precio_anterior": "",
                 "descuento": "",
                 "descuento_anunciado": descuento,
@@ -1041,7 +1113,10 @@ def publicar_en_telegram(oferta):
 
 def elegir_para_reel(publicadas, maximo):
     conteo = contar_reels_por_nicho()
-    pool = [o for o in publicadas if o.get("tier") == 1 and o.get("precio") and o.get("descuento_real_verificado")]
+    pool = [o for o in publicadas if o.get("tier") == 1 and o.get("precio")
+            and o.get("descuento_real_verificado")
+            and o.get("nicho") in NICHOS_PERMITIDOS
+            and o.get("precio_fuente") in FUENTES_PRECIO_VALIDAS]
     elegidas = []
 
     while pool and len(elegidas) < maximo:
@@ -1066,25 +1141,28 @@ def _porcentaje_descuento_num(oferta: dict) -> int:
     return 0
 
 
-def _publicaciones_recientes():
-    """Historial para tope diario/separación/repetidos (reels_log.csv)."""
+def _publicaciones_recientes(ruta_log="reels_log.csv",
+                             ruta_compartida="ofertas_publicadas.json"):
+    """Historial bot+Milo para tope/separación. Fail-closed.
+
+    Lee reels_log.csv (bot) + ofertas_publicadas.json (compartido bot/Milo).
+    Si falta o está corrupto cualquiera, levanta OSError/ValueError y el
+    llamador NO publica.
+    """
     import csv as _csv
     from datetime import datetime as _dt, timezone as _tz
     filas = []
-    try:
-        with open("reels_log.csv", newline="", encoding="utf-8") as f:
-            for fila in _csv.DictReader(f):
-                try:
-                    fecha = _dt.strptime((fila.get("fecha_utc") or "").strip(),
-                                         "%Y-%m-%d %H:%M").replace(tzinfo=_tz.utc)
-                except ValueError:
-                    continue
-                filas.append({"fecha": fecha, "mlm_id": fila.get("mlm_id") or "",
-                              "precio": _a_pesos(fila.get("precio"))})
-    except OSError:
-        pass
+    with open(ruta_log, newline="", encoding="utf-8") as f:
+        lector = _csv.DictReader(f)
+        if not lector.fieldnames or "fecha_utc" not in lector.fieldnames:
+            raise ValueError("reels_log.csv sin encabezado válido")
+        for fila in lector:
+            fecha = _dt.strptime((fila.get("fecha_utc") or "").strip(),
+                                 "%Y-%m-%d %H:%M").replace(tzinfo=_tz.utc)
+            filas.append({"fecha": fecha, "mlm_id": fila.get("mlm_id") or "",
+                          "precio": _a_pesos(fila.get("precio"))})
+    filas.extend(cargar_publicaciones_compartidas(ruta_compartida))
     return filas
-
 
 def main(solo_comentarios: bool = False):
     if solo_comentarios:
@@ -1100,7 +1178,13 @@ def main(solo_comentarios: bool = False):
         return
 
     # Puerta editorial: horario 09-21 MX, máx 4/día, separación 3h.
-    historial_pub = _publicaciones_recientes()
+    try:
+        historial_pub = _publicaciones_recientes()
+    except Exception as e:
+        print(f"Sin publicación: historial no verificable ({type(e).__name__}: {e}).")
+        respuestas_ig = responder_comentarios_pendientes()
+        print(f"Ejecución terminada. Respuestas comentarios: {respuestas_ig}")
+        return
     puede, motivo_puerta = puede_publicar_ahora(historial_pub)
     if not puede:
         print(f"Sin publicación: {motivo_puerta}.")
@@ -1156,7 +1240,7 @@ def main(solo_comentarios: bool = False):
         if groundings_usados < MAX_VALIDACIONES_GROUNDING:
             groundings_usados += 1
             verif = validar_oferta_con_grounding(oferta.get("titulo") or "", precio_num)
-            if verif.get("precio_referencia_web"):
+            if verif.get("es_oferta_real") is True and verif.get("precio_referencia_web"):
                 referencias.append({"precio": verif["precio_referencia_web"],
                                     "fuente": verif.get("tienda") or "web"})
         oferta["referencias_verificadas"] = referencias
@@ -1178,6 +1262,9 @@ def main(solo_comentarios: bool = False):
         oferta["fecha_verificacion"] = _dt.now(_TZ).strftime("%d/%m/%Y %H:%M")
 
         oferta["nicho"] = detectar_nicho_oferta(oferta.get("titulo") or "", oferta.get("url") or "")
+        if oferta["nicho"] not in NICHOS_PERMITIDOS:
+            print(f"Descartada por nicho '{oferta['nicho']}' (solo tech/hogar/belleza): {oferta['titulo']}")
+            continue
         nuevas.append(oferta)
 
     publicadas_sesion = []
@@ -1197,6 +1284,14 @@ def main(solo_comentarios: bool = False):
                 guardar_publicado(oferta["mlm_id"])
                 publicados.add(oferta["mlm_id"])
             publicadas_sesion.append(oferta)
+            try:
+                registro = registrar_publicacion_compartida(oferta, origen="bot")
+                from datetime import datetime as _dt2
+                historial_pub.append({
+                    "fecha": _dt2.fromisoformat(registro["fecha_utc"].replace("Z", "+00:00")),
+                    "mlm_id": registro["mlm_id"], "precio": registro["precio"]})
+            except Exception as e:
+                print(f"Aviso registrando oferta compartida: {type(e).__name__}: {e}")
 
             enviar_borrador_facebook(oferta, oferta.get("url"), com_r)
 

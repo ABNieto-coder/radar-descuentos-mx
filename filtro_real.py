@@ -6,6 +6,8 @@ verificable de una fuente independiente no se publica como descuento.
 """
 from __future__ import annotations
 
+import json
+import os
 import re
 import unicodedata
 from datetime import datetime, timedelta, timezone
@@ -87,15 +89,14 @@ def fmt_pesos(valor) -> str:
     return f"${v:,.0f}" if v else ""
 
 
+FUENTES_PRECIO_VALIDAS = {"api_ml", "ficha_estructurada"}
+PCT_REAL_MIN, PCT_REAL_MAX = 50.0, 70.0
+ARCHIVO_PUBLICACIONES_COMPARTIDAS = "ofertas_publicadas.json"
+
+
 def umbral_para(precio_final: float):
-    """(pct mínimo, ahorro mínimo) según rango de precio final."""
-    if precio_final < 300:
-        return 35.0, 70.0
-    if precio_final < 1000:
-        return 30.0, 120.0
-    if precio_final < 3000:
-        return 25.0, 300.0
-    return 20.0, 600.0
+    """Umbral editorial único: 50% real mínimo, sin excepción por rango."""
+    return PCT_REAL_MIN, 0.0
 
 
 def _referencias(oferta: dict):
@@ -127,6 +128,9 @@ def evaluar_descuento_real(oferta: dict) -> dict:
             "fuentes_referencia": []}
     if final <= 0:
         base["motivo"] = "sin precio final verificable"; return base
+    if str(oferta.get("precio_fuente") or "") not in FUENTES_PRECIO_VALIDAS:
+        base["motivo"] = "precio sin procedencia estructurada (RSS/título/cupón/LLM no cuentan)"
+        return base
     if anunciado > 70:
         base["motivo"] = f"descuento anunciado {anunciado:.0f}% > 70%: revisión manual, no publicar"
         return base
@@ -144,23 +148,17 @@ def evaluar_descuento_real(oferta: dict) -> dict:
     ahorro = referencia - final
     pct = ahorro / referencia * 100
     base.update(ahorro=ahorro, pct_real=round(pct, 1))
-    pct_min, ahorro_min = umbral_para(final)
-    if pct >= pct_min and ahorro >= ahorro_min:
-        base["aprobado"] = True
-        base["motivo"] = f"descuento real {pct:.1f}% cumple umbral {pct_min:.0f}%/${ahorro_min:.0f}"
+    # Aritmética consistente: ahorro y pct deben cuadrar con antes/ahora.
+    if abs((referencia - ahorro) - final) > 0.01 or not (0 < pct < 100):
+        base["motivo"] = "aritmética antes/ahora inconsistente"; return base
+    if pct > PCT_REAL_MAX:
+        base["motivo"] = f"descuento real {pct:.1f}% > 70%: revisión manual, no publicar"
         return base
-    # Excepción por ahorro absoluto (máx. 1/día: lo controla el llamador).
-    if (final >= 3000 and ahorro >= 1000 and pct >= 7 and len(refs) >= 3
-            and a_pesos(oferta.get("puntaje")) >= 85):
-        base["aprobado"] = True
-        base["excepcion_absoluta"] = True
-        base["motivo"] = "excepción por ahorro absoluto verificada en 3+ fuentes"
+    if pct < PCT_REAL_MIN:
+        base["motivo"] = f"descuento real {pct:.1f}% < 50%: rechazado, sin excepción"
         return base
-    if pct <= 15:
-        base["motivo"] = f"descuento real {pct:.1f}% <= 15%: rechazado"
-    else:
-        base["motivo"] = (f"descuento real {pct:.1f}%/ahorro ${ahorro:,.0f} no cumple "
-                          f"umbral {pct_min:.0f}%/${ahorro_min:.0f} de su rango")
+    base["aprobado"] = True
+    base["motivo"] = f"descuento real {pct:.1f}% dentro de 50-70% con referencia verificada"
     return base
 
 
@@ -173,6 +171,8 @@ def _a_mx(dt):
 def puede_publicar_ahora(publicaciones, ahora=None, mlm_id="", precio_actual=0):
     """publicaciones: iterable de dicts {fecha: datetime, mlm_id, precio}
     o datetimes. Devuelve (bool, motivo)."""
+    if publicaciones is None:
+        return False, "historial de publicaciones no verificable: no publicar"
     ahora_mx = _a_mx(ahora or datetime.now(timezone.utc))
     if not (HORA_INICIO <= ahora_mx.hour < HORA_FIN or
             (ahora_mx.hour == HORA_FIN and ahora_mx.minute == 0)):
@@ -185,12 +185,15 @@ def puede_publicar_ahora(publicaciones, ahora=None, mlm_id="", precio_actual=0):
                 try:
                     fecha = datetime.fromisoformat(fecha.replace("Z", "+00:00"))
                 except ValueError:
-                    continue
-            if fecha:
-                items.append((_a_mx(fecha), str(p.get("mlm_id") or "").upper(),
-                              a_pesos(p.get("precio"))))
+                    return False, "historial de publicaciones corrupto: no publicar"
+            if not isinstance(fecha, datetime):
+                return False, "historial de publicaciones corrupto: no publicar"
+            items.append((_a_mx(fecha), str(p.get("mlm_id") or "").upper(),
+                          a_pesos(p.get("precio"))))
         elif isinstance(p, datetime):
             items.append((_a_mx(p), "", 0.0))
+        else:
+            return False, "historial de publicaciones corrupto: no publicar"
     hoy = [i for i in items if i[0].date() == ahora_mx.date()]
     if len(hoy) >= MAX_POSTS_DIA:
         return False, f"tope de {MAX_POSTS_DIA} ofertas/día alcanzado"
@@ -206,6 +209,62 @@ def puede_publicar_ahora(publicaciones, ahora=None, mlm_id="", precio_actual=0):
                 if not baja_extra:
                     return False, f"producto repetido en {COOLDOWN_REPETIDO_DIAS} días sin baja extra de 10%"
     return True, "ok"
+
+
+
+def cargar_publicaciones_compartidas(ruta=ARCHIVO_PUBLICACIONES_COMPARTIDAS):
+    """Estado compartido bot+Milo. Fail-closed: falta/corrupción = ValueError.
+
+    Formato: {"version": 1, "publicaciones": [{"fecha_utc": ISO8601,
+    "origen": "bot"|"milo", "mlm_id": str, "precio": number,
+    "titulo": str, "url": str}]}
+    Milo registra aquí cada oferta que publique (commit al repo) y el bot
+    registra las suyas; GitHub Actions lo lee antes de publicar.
+    """
+    with open(ruta, encoding="utf-8") as f:
+        datos = json.load(f)
+    if not isinstance(datos, dict) or datos.get("version") != 1:
+        raise ValueError("ofertas_publicadas.json: versión/esquema inválido")
+    pubs = datos.get("publicaciones")
+    if not isinstance(pubs, list):
+        raise ValueError("ofertas_publicadas.json: publicaciones no es lista")
+    salida = []
+    for pub in pubs:
+        if not isinstance(pub, dict) or pub.get("origen") not in ("bot", "milo"):
+            raise ValueError("ofertas_publicadas.json: entrada inválida")
+        fecha = datetime.fromisoformat(str(pub.get("fecha_utc") or "").replace("Z", "+00:00"))
+        if fecha.tzinfo is None:
+            raise ValueError("ofertas_publicadas.json: fecha sin zona horaria")
+        salida.append({"fecha": fecha, "mlm_id": str(pub.get("mlm_id") or ""),
+                       "precio": a_pesos(pub.get("precio"))})
+    return salida
+
+
+def registrar_publicacion_compartida(oferta, origen="bot", ahora=None,
+                                     ruta=ARCHIVO_PUBLICACIONES_COMPARTIDAS):
+    """Agrega una oferta publicada al estado compartido (valida antes)."""
+    if origen not in ("bot", "milo"):
+        raise ValueError("origen debe ser bot o milo")
+    cargar_publicaciones_compartidas(ruta)  # fail-closed si está corrupto
+    with open(ruta, encoding="utf-8") as f:
+        datos = json.load(f)
+    fecha = ahora or datetime.now(timezone.utc)
+    if fecha.tzinfo is None:
+        fecha = fecha.replace(tzinfo=timezone.utc)
+    datos["publicaciones"].append({
+        "fecha_utc": fecha.astimezone(timezone.utc).isoformat().replace("+00:00", "Z"),
+        "origen": origen,
+        "mlm_id": str(oferta.get("mlm_id") or ""),
+        "precio": a_pesos(oferta.get("precio")),
+        "titulo": str(oferta.get("titulo") or "")[:180],
+        "url": str(oferta.get("url") or ""),
+    })
+    tmp = ruta + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(datos, f, ensure_ascii=False, indent=2)
+        f.write("\n")
+    os.replace(tmp, ruta)
+    return datos["publicaciones"][-1]
 
 
 _STOP = {"de", "la", "el", "los", "las", "para", "con", "sin", "y", "en",
