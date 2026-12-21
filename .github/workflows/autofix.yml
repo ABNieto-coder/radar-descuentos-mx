@@ -75,7 +75,9 @@ jobs:
               timeout=40,
           )
           data = res.json()
-          texto = data["candidates"][0]["content"]["parts"][0]["text"]
+          candidatos = data.get("candidates") or []
+          if not candidatos: raise SystemExit(0)
+          texto = candidatos[0]["content"]["parts"][0]["text"]
           parche = json.loads(re.sub(r"^```(?:json)?|```$", "", texto.strip(), flags=re.MULTILINE).strip())
 
           with open("diagnostico.txt", "w", encoding="utf-8") as f:
