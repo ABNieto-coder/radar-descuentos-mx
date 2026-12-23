@@ -513,6 +513,7 @@ def _extraer_datos_html_ml(url_producto: str) -> dict:
     try:
         resp = requests.get(url_producto, headers=HEADERS_BROWSER, timeout=10)
         if not resp.ok or not resp.text:
+            print(f"[ML-HTML] HTTP {resp.status_code} sin ficha estructurada")
             return datos
         cuerpo = resp.text
 
@@ -560,6 +561,15 @@ def _extraer_datos_html_ml(url_producto: str) -> dict:
                 if precio_fmt:
                     datos["precio"] = precio_fmt
 
+        if "precio" not in datos:
+            for pat in (r'"current_price"\s*:\s*\{[^}]*"value"\s*:\s*(\d+(?:\.\d{1,2})?)',
+                        r'"price"\s*:\s*\{[^}]*"amount"\s*:\s*(\d+(?:\.\d{1,2})?)',
+                        r'itemprop=["\']price["\'][^>]+content=["\'](\d+(?:\.\d{1,2})?)'):
+                m_alt = re.search(pat, cuerpo)
+                if m_alt:
+                    precio_fmt = formatear_precio_mxn(m_alt.group(1))
+                    if precio_fmt:
+                        datos["precio"] = precio_fmt; break
         if "precio" not in datos:
             m_state = re.search(
                 r'"price"\s*:\s*(\d+(?:\.\d{1,2})?)\s*,\s*"currency_id"\s*:\s*"MXN"',
