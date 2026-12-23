@@ -180,7 +180,7 @@ def validar_oferta_con_grounding(titulo: str, precio_ml: int) -> dict:
         f"Busca el precio actual en México (en pesos mexicanos MXN) de este producto:\n"
         f"\"{titulo}\"\n"
         f"Mercado Libre lo anuncia en ${precio_ml:,} MXN.\n"
-        f"Compara con Amazon México, Walmart, Liverpool o tiendas oficiales en México. "
+        f"Compara con Amazon México, Walmart, Liverpool, Coppel, Elektra, Costco, Sam's Club, Home Depot, Sears, Sanborns o tienda oficial de la marca en México. "
         f"precio_referencia_web debe ser el precio habitual actual del mismo producto y variante en otra tienda, no un precio de lista.\n"
         f"Si en otras tiendas cuesta igual o más barato que ${precio_ml:,} MXN, entonces NO es oferta real (es precio inflado).\n"
         f"Responde ÚNICAMENTE con un objeto JSON válido con estas claves:\n"

@@ -991,7 +991,11 @@ def buscar_ofertas_filtradas(publicados=None):
             "pero 0 enlaces resolvieron. Posible bloqueo HTTP o cambio de redirección."
         )
 
-    ofertas.sort(key=lambda x: (x["tier"], 0 if x["descuento_anunciado"] else 1))
+    def _pct_anunciado(o):
+        m=re.search(r"(\d{1,3})", str(o.get("descuento_anunciado") or ""))
+        return int(m.group(1)) if m else 0
+    # Preselección: grounding (máx 10) solo a mayor descuento anunciado primero.
+    ofertas.sort(key=lambda x: (x["tier"], -_pct_anunciado(x)))
     return ofertas
 
 
@@ -1198,6 +1202,8 @@ def main(solo_comentarios: bool = False):
     nuevas = []
     listados = 0
     groundings_usados = 0
+    from collections import Counter as _Counter
+    descartes = _Counter()
 
     for oferta in ofertas:
         if len(nuevas) >= MAX_POSTS_POR_EJECUCION:
@@ -1224,7 +1230,10 @@ def main(solo_comentarios: bool = False):
 
         precio_num = _a_pesos(oferta.get("precio"))
         if not precio_num:
-            continue
+            descartes["sin_precio"] += 1; continue
+        oferta["nicho"] = detectar_nicho_oferta(oferta.get("titulo") or "", oferta.get("url") or "")
+        if oferta["nicho"] not in NICHOS_PERMITIDOS:
+            descartes["nicho"] += 1; continue
         puede, motivo_rep = puede_publicar_ahora(
             historial_pub, mlm_id=mlm_id, precio_actual=precio_num)
         if not puede:
@@ -1237,7 +1246,9 @@ def main(solo_comentarios: bool = False):
             if hist.get("referencia_historial"):
                 referencias.append({"precio": hist["referencia_historial"],
                                     "fuente": "historial 30 días"})
-        if groundings_usados < MAX_VALIDACIONES_GROUNDING:
+        # Si historial ya prueba >=50% real, no gastar grounding.
+        _hist_ok = any(r["precio"] >= precio_num*2 for r in referencias)
+        if not _hist_ok and groundings_usados < MAX_VALIDACIONES_GROUNDING:
             groundings_usados += 1
             verif = validar_oferta_con_grounding(oferta.get("titulo") or "", precio_num)
             if verif.get("es_oferta_real") is True and verif.get("precio_referencia_web"):
@@ -1248,6 +1259,7 @@ def main(solo_comentarios: bool = False):
         evaluacion = evaluar_descuento_real(oferta)
         if not evaluacion["aprobado"]:
             # No se marca publicada: puede reintentarse si aparece referencia.
+            descartes[evaluacion["motivo"].split(":")[0][:60]] += 1
             print(f"Descartada por filtro real ({evaluacion['motivo']}): {oferta['titulo']}")
             continue
         from datetime import datetime as _dt
@@ -1261,12 +1273,9 @@ def main(solo_comentarios: bool = False):
         oferta["palabra_clave"] = palabra_clave_producto(oferta.get("titulo") or "")
         oferta["fecha_verificacion"] = _dt.now(_TZ).strftime("%d/%m/%Y %H:%M")
 
-        oferta["nicho"] = detectar_nicho_oferta(oferta.get("titulo") or "", oferta.get("url") or "")
-        if oferta["nicho"] not in NICHOS_PERMITIDOS:
-            print(f"Descartada por nicho '{oferta['nicho']}' (solo tech/hogar/belleza): {oferta['titulo']}")
-            continue
         nuevas.append(oferta)
 
+    print(f"Resumen descartes: {dict(descartes)} groundings={groundings_usados}")
     publicadas_sesion = []
     for oferta in nuevas:
         ok_r, com_r, _ = calcular_rentabilidad(oferta.get("precio"), oferta.get("nicho"), _porcentaje_descuento_num(oferta))
