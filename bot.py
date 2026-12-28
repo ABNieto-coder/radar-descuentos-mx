@@ -28,6 +28,14 @@ from monetizacion_yt import (
     enviar_borrador_facebook,
     subir_youtube_short,
 )
+from tiendas_radar import (
+    TIENDAS,
+    tienda_desde_texto,
+    tienda_desde_url,
+    es_url_producto_tienda,
+    enlace_afiliado as enlace_afiliado_tienda,
+    estado_publicable,
+)
 from filtro_real import (
     FUENTES_PRECIO_VALIDAS,
     blindar_link_afiliado as _blindar_link_central,
@@ -664,8 +672,10 @@ def blindar_datos_oferta(oferta: dict) -> dict:
     precio_rss = _a_pesos(oferta.get("precio"))
     descuento_rss = oferta.get("descuento_anunciado") or oferta.get("descuento") or ""
     oferta["precio_rss_no_verificado"] = precio_rss
-    oferta["precio"] = ""
-    oferta["precio_fuente"] = ""
+    _es_ml = oferta.get("tienda", "mercado_libre") == "mercado_libre"
+    if _es_ml or oferta.get("precio_fuente") != "ficha_estructurada":
+        oferta["precio"] = ""
+        oferta["precio_fuente"] = ""
     oferta["descuento_anunciado"] = descuento_rss
     oferta["descuento"] = ""  # solo descuento real verificado
     oferta["precio_anterior"] = ""
@@ -684,7 +694,8 @@ def blindar_datos_oferta(oferta: dict) -> dict:
         oferta.get("titulo") or "",
         oferta.get("url") or "",
     )
-    oferta = enriquecer_oferta_con_ml(oferta)
+    if _es_ml:
+        oferta = enriquecer_oferta_con_ml(oferta)
     oferta["titulo"] = _ajustar_cantidad_contradictoria(
         oferta.get("titulo") or "",
         oferta.get("url") or "",
@@ -888,6 +899,69 @@ def escapar_html(texto):
     return html.escape(html.unescape(texto or "").strip())
 
 
+
+def resolver_url_tienda(tienda, link_rss, descripcion, xml_item):
+    """Solo URL de producto de la tienda (tier 1); sin rescate ML."""
+    candidatos = extraer_urls_candidatas(f"{link_rss} {descripcion} {xml_item}")
+    for cand in candidatos:
+        if es_url_producto_tienda(tienda, cand):
+            return cand, 1, "rss-tienda"
+    enlaces = list(candidatos)
+    m = re.search(r"-(\d{5,9})(?:[/?#]|$)", link_rss or "")
+    if m and "promodescuentos.com" in (link_rss or "").lower():
+        enlaces += [f"https://www.promodescuentos.com/visit/threadmain/{m.group(1)}",
+                    f"https://www.promodescuentos.com/visit/hottopic/{m.group(1)}"]
+    if link_rss and "promodescuentos.com" in link_rss.lower():
+        enlaces.append(link_rss)
+    for enlace in enlaces:
+        if "promodescuentos.com" not in enlace.lower():
+            continue
+        final_u, cuerpo = seguir_redireccion(enlace)
+        if es_url_producto_tienda(tienda, final_u):
+            return final_u, 1, "rss-tienda-visit"
+        for sub in extraer_urls_candidatas(cuerpo):
+            if es_url_producto_tienda(tienda, sub):
+                return sub, 1, "rss-tienda-html"
+    return "", 99, "sin-link-tienda"
+
+
+def precio_jsonld_mxn(url):
+    """Precio estructurado JSON-LD offers.price en MXN o 0 (fail-closed)."""
+    try:
+        resp = requests.get(url, headers=HEADERS_BROWSER, timeout=12)
+        if resp.status_code != 200:
+            return 0
+        for bloque in re.findall(r'<script[^>]+type=["\']application/ld\+json["\'][^>]*>(.*?)</script>',
+                                 resp.text, flags=re.I | re.S):
+            try:
+                datos = json.loads(html.unescape(bloque.strip()))
+            except Exception:
+                continue
+            pila = datos if isinstance(datos, list) else [datos]
+            while pila:
+                nodo = pila.pop()
+                if isinstance(nodo, list):
+                    pila.extend(nodo); continue
+                if not isinstance(nodo, dict):
+                    continue
+                pila.extend(v for v in nodo.values() if isinstance(v, (dict, list)))
+                ofertas = nodo.get("offers")
+                for of in (ofertas if isinstance(ofertas, list) else [ofertas]):
+                    if not isinstance(of, dict):
+                        continue
+                    if str(of.get("priceCurrency") or "").upper() != "MXN":
+                        continue
+                    try:
+                        precio = float(str(of.get("price")).replace(",", ""))
+                    except (TypeError, ValueError):
+                        continue
+                    if precio > 0:
+                        return precio
+    except Exception:
+        return 0
+    return 0
+
+
 def buscar_ofertas_filtradas(publicados=None):
     publicados = publicados or set()
     ofertas = []
@@ -935,36 +1009,52 @@ def buscar_ofertas_filtradas(publicados=None):
                 continue
 
             texto_bajo = f"{titulo} {descripcion} {link_rss}".lower()
-            if (
-                "mercado libre" not in texto_bajo
-                and "mercadolibre" not in texto_bajo
-                and "meli.la" not in texto_bajo
-            ):
-                stats["otra_tienda"] += 1
+            tienda = tienda_desde_texto(texto_bajo)
+            if not tienda:
+                stats["tienda_no_registrada"] += 1
                 continue
-
-            stats["ml_detectadas"] += 1
+            stats[f"tienda:{tienda}"] += 1
+            if tienda == "mercado_libre":
+                stats["ml_detectadas"] += 1
             if any(p in texto_bajo for p in PALABRAS_CERO_COMISION):
                 stats["cero_comision"] += 1
                 continue
 
             xml_item = ET.tostring(item, encoding="unicode", method="xml") or ""
-            url_cruda, tier, origen = resolver_oferta_con_nivel(link_rss, descripcion, xml_item, titulo)
-            if tier > 2 or not url_cruda:
-                stats[f"sin_resolucion:{origen}"] += 1
-                continue
-            if not destino_publicable(url_cruda, tier):
-                stats["destino_no_valido"] += 1
-                print(f"Descartada por destino no válido ({origen}): {url_cruda}")
-                continue
-
-            url_afiliado = blindar_link_afiliado(url_cruda)
+            precio_jsonld = 0
+            if tienda == "mercado_libre":
+                url_cruda, tier, origen = resolver_oferta_con_nivel(link_rss, descripcion, xml_item, titulo)
+                if tier > 2 or not url_cruda:
+                    stats[f"sin_resolucion:{origen}"] += 1
+                    continue
+                if not destino_publicable(url_cruda, tier):
+                    stats["destino_no_valido"] += 1
+                    print(f"Descartada por destino no válido ({origen}): {url_cruda}")
+                    continue
+                url_afiliado = blindar_link_afiliado(url_cruda)
+            else:
+                url_cruda, tier, origen = resolver_url_tienda(tienda, link_rss, descripcion, xml_item)
+                if tier != 1 or not url_cruda:
+                    stats[f"sin_resolucion:{tienda}"] += 1
+                    continue
+                ok_pub, motivo_pub = estado_publicable(tienda, url_cruda)
+                if not ok_pub:
+                    stats[motivo_pub] += 1
+                    continue
+                url_afiliado = enlace_afiliado_tienda(tienda, url_cruda)
+                # Precio estructurado obligatorio (JSON-LD MXN) y coherente con RSS.
+                precio_jsonld = precio_jsonld_mxn(url_cruda)
+                precio_rss_tmp, _ = extraer_precio_y_descuento(titulo, descripcion)
+                rss_num = _a_pesos(precio_rss_tmp)
+                if not precio_jsonld or (rss_num and abs(precio_jsonld - rss_num) > rss_num * 0.10):
+                    stats[f"precio_no_verificado:{tienda}"] += 1
+                    continue
             if not url_afiliado:
                 stats["afiliado_invalido"] += 1
                 continue
 
-            mlm_id = mlm_desde_url(url_afiliado)
-            clave_dedup = mlm_id or guid
+            mlm_id = mlm_desde_url(url_afiliado) if tienda == "mercado_libre" else ""
+            clave_dedup = f"{tienda}:{mlm_id or guid}"
             if clave_dedup in vistos_dedup or (mlm_id and mlm_id in publicados):
                 stats["mlm_duplicado"] += 1
                 continue
@@ -977,12 +1067,14 @@ def buscar_ofertas_filtradas(publicados=None):
             stats[f"aceptada_tier_{tier}"] += 1
             ofertas.append({
                 "guid": guid,
+                "tienda": tienda,
+                "url_cruda": url_cruda,
                 "mlm_id": mlm_id,
                 "tier": tier,
                 "origen": origen,
                 "titulo": titulo,
-                "precio": precio,
-                "precio_fuente": "rss_no_verificado",
+                "precio": (f"${precio_jsonld:,.0f}" if precio_jsonld else precio),
+                "precio_fuente": ("ficha_estructurada" if precio_jsonld else "rss_no_verificado"),
                 "precio_anterior": "",
                 "descuento": "",
                 "descuento_anunciado": descuento,
@@ -1078,7 +1170,7 @@ def construir_caption_telegram(oferta):
 
     lineas.extend([
         "",
-        f"<code>{etiqueta}</code> Mercado Libre México • {CANAL}",
+        f"<code>{etiqueta}</code> {TIENDAS.get(oferta.get('tienda', 'mercado_libre'), TIENDAS['mercado_libre'])['nombre']} • {CANAL}",
         "<i>Enlace de afiliado. Precios y disponibilidad sujetos a cambio.</i>",
     ])
     return "\n".join(lineas)[:1000]
@@ -1089,11 +1181,19 @@ def publicar_en_telegram(oferta):
         print("Error: TELEGRAM_TOKEN no configurado.")
         return False
 
-    url_afiliado = blindar_link_afiliado(oferta.get("url", ""))
+    _tienda = oferta.get("tienda", "mercado_libre")
+    if _tienda == "mercado_libre":
+        url_afiliado = blindar_link_afiliado(oferta.get("url", ""))
+        _destino_ok = destino_publicable(url_afiliado, oferta.get("tier"))
+    else:
+        _cruda = oferta.get("url_cruda") or ""
+        _ok_pub, _ = estado_publicable(_tienda, _cruda)
+        url_afiliado = enlace_afiliado_tienda(_tienda, _cruda) if _ok_pub else ""
+        _destino_ok = bool(url_afiliado)
     titulo_crudo = (oferta.get("titulo") or "").strip()
     if not url_afiliado or not titulo_crudo:
         return False
-    if not destino_publicable(url_afiliado, oferta.get("tier")):
+    if not _destino_ok:
         print(f"Bloqueada: el enlace no es una página de producto ni un listado válido -> {url_afiliado}")
         return False
 
@@ -1224,7 +1324,10 @@ def main(solo_comentarios: bool = False):
         guid, mlm_id = oferta["guid"], oferta["mlm_id"]
         if guid in publicados or (mlm_id and mlm_id in publicados):
             continue
-        if not destino_publicable(oferta["url"], oferta["tier"]):
+        if oferta.get("tienda", "mercado_libre") == "mercado_libre":
+            if not destino_publicable(oferta["url"], oferta["tier"]):
+                continue
+        elif not estado_publicable(oferta["tienda"], oferta.get("url_cruda") or "")[0]:
             continue
         if oferta["tier"] == 1 and not verificar_destino_vivo(oferta["url"]):
             guardar_publicado(guid)

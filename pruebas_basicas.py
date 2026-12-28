@@ -481,6 +481,22 @@ with _tempfile.TemporaryDirectory() as _tmp2:
     revisar(len(_hist) == 1 and not fr.puede_publicar_ahora(_hist, ahora=_mediodia)[0],
             "publicación de Milo en estado compartido debe contar para separación")
 
+# Multi-tienda fail-closed (2026-12-27): sin plantilla no publica nadie nuevo.
+import tiendas_radar as tr
+revisar(tr.estado_publicable("amazon_mx", "https://www.amazon.com.mx/dp/B0ABC12345")[1] == "sin_afiliado:amazon_mx", "Amazon no publica sin afiliado")
+revisar(tr.estado_publicable("temu", "https://www.temu.com/mx/producto-g-123456.html")[1] == "solo_promo_app:temu", "Temu solo promo app")
+for _t, _u in [("aliexpress", "https://es.aliexpress.com/item/1005001234567890.html"),
+               ("coppel", "https://www.coppel.com/producto/p/123456"),
+               ("shein", "https://www.shein.com.mx/vestido-p-12345678.html"),
+               ("shopee", "https://shopee.com.mx/producto-i.123.456")]:
+    revisar(tr.estado_publicable(_t, _u, env={})[1] == f"pendiente_enlace_afiliado:{_t}", f"{_t} pendiente sin plantilla")
+    revisar(tr.enlace_afiliado(_t, _u, env={}) == "", f"{_t} sin enlace inventado")
+_env = {"ALIEXPRESS_AFFILIATE_TEMPLATE": "https://s.click.aliexpress.com/e/_x?url={url}"}
+revisar(tr.estado_publicable("aliexpress", "https://es.aliexpress.com/item/1005001234567890.html", env=_env)[0], "AliExpress publicable con plantilla confirmada")
+revisar(bot.tienda_desde_texto("oferta en coppel hoy") == "coppel", "detección tienda por texto")
+_cap = bot.construir_caption_telegram({"titulo": "Audífonos Bluetooth", "precio": "$399", "tier": 1, "tienda": "aliexpress"})
+revisar("AliExpress" in _cap and "Mercado Libre" not in _cap, "caption con tienda dinámica")
+
 if fallos:
     print(f"\n{len(fallos)} prueba(s) fallaron.")
     sys.exit(1)
