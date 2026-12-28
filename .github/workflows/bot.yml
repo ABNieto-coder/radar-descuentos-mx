@@ -54,6 +54,7 @@ jobs:
           GOOGLE_SHEET_ID: ${{ secrets.GOOGLE_SHEET_ID }}
           TELEGRAM_FB_CHANNEL_ID: ${{ secrets.TELEGRAM_FB_CHANNEL_ID }}
           COMISION_MINIMA_MXN: "45"
+          ALIEXPRESS_AFFILIATE_TEMPLATE: ${{ vars.ALIEXPRESS_AFFILIATE_TEMPLATE }}
           YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
           YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
           YT_REFRESH_TOKEN: ${{ secrets.YT_REFRESH_TOKEN }}
