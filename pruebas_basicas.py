@@ -486,14 +486,25 @@ import tiendas_radar as tr
 revisar(tr.estado_publicable("amazon_mx", "https://www.amazon.com.mx/dp/B0ABC12345")[1] == "sin_afiliado:amazon_mx", "Amazon no publica sin afiliado")
 revisar(tr.estado_publicable("temu", "https://www.temu.com/mx/producto-g-123456.html")[1] == "solo_promo_app:temu", "Temu solo promo app")
 for _t, _u in [("aliexpress", "https://es.aliexpress.com/item/1005001234567890.html"),
-               ("coppel", "https://www.coppel.com/producto/p/123456"),
-               ("shein", "https://www.shein.com.mx/vestido-p-12345678.html"),
                ("shopee", "https://shopee.com.mx/producto-i.123.456")]:
     revisar(tr.estado_publicable(_t, _u, env={})[1] == f"pendiente_enlace_afiliado:{_t}", f"{_t} pendiente sin plantilla")
     revisar(tr.enlace_afiliado(_t, _u, env={}) == "", f"{_t} sin enlace inventado")
 _env = {"ALIEXPRESS_AFFILIATE_TEMPLATE": "https://s.click.aliexpress.com/e/_x?url={url}"}
 revisar(tr.estado_publicable("aliexpress", "https://es.aliexpress.com/item/1005001234567890.html", env=_env)[0], "AliExpress publicable con plantilla confirmada")
 revisar(bot.tienda_desde_texto("oferta en coppel hoy") == "coppel", "detección tienda por texto")
+revisar(tr.estado_publicable("coppel", "https://www.coppel.com/producto/p/123456", env={"ADMITAD_DEEPLINK_COPPEL": "https://x/?u={url}"})[1] == "sin_afiliado:coppel", "Coppel rechazado no publica ni con plantilla")
+revisar(tr.estado_publicable("shein", "https://www.shein.com.mx/vestido-p-12345678.html", env={"ADMITAD_DEEPLINK_SHEIN": "https://x/?u={url}"})[1] == "sin_afiliado:shein", "SHEIN sin afiliado no publica")
+import fuentes_tiendas as ft
+_env2 = {"ALIEXPRESS_AFFILIATE_TEMPLATE": "https://s.click.aliexpress.com/e/_x?url={url}",
+         "ADMITAD_DEEPLINK_SHOPEE": "https://rzekl.com/g/x/?ulp={url}"}
+_xml = b"<offers><offer><id>1</id><name>Audifonos Bluetooth</name><url>https://es.aliexpress.com/item/1005001234567890.html</url><price>399</price><oldprice>999</oldprice><currency>MXN</currency><picture>https://img.example/a.jpg</picture></offer><offer><name>Sin precio</name><url>https://es.aliexpress.com/item/1005001234567891.html</url></offer></offers>"
+_cands, _st = ft.candidatos_desde_registros("aliexpress", ft.parsear_feed(_xml), env=_env2)
+revisar(len(_cands) == 1 and _cands[0]["precio"] == "$399" and _cands[0]["descuento_anunciado"] == "60% OFF", "feed AliExpress candidato verificado")
+_json = '[{"title":"Bocina Bluetooth","url":"https://shopee.com.mx/bocina-i.123.456","price":299,"old_price":799,"currency":"MXN"}]'
+_cands2, _ = ft.candidatos_desde_registros("shopee", ft.parsear_feed(_json), env=_env2)
+revisar(len(_cands2) == 1 and "rzekl.com" in _cands2[0]["url"], "feed Shopee candidato con deeplink")
+_cands3, _st3 = ft.candidatos_desde_registros("shopee", ft.parsear_feed(_json), env={})
+revisar(not _cands3 and _st3.get("pendiente_enlace_afiliado:shopee") == 1, "Shopee sin plantilla no entra")
 _cap = bot.construir_caption_telegram({"titulo": "Audífonos Bluetooth", "precio": "$399", "tier": 1, "tienda": "aliexpress"})
 revisar("AliExpress" in _cap and "Mercado Libre" not in _cap, "caption con tienda dinámica")
 

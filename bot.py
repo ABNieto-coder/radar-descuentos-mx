@@ -36,6 +36,7 @@ from tiendas_radar import (
     enlace_afiliado as enlace_afiliado_tienda,
     estado_publicable,
 )
+from fuentes_tiendas import buscar_candidatos_feed
 from filtro_real import (
     FUENTES_PRECIO_VALIDAS,
     blindar_link_afiliado as _blindar_link_central,
@@ -1083,6 +1084,19 @@ def buscar_ofertas_filtradas(publicados=None):
                 "imagen_fuente": "rss" if imagen else "",
             })
 
+    # Feeds estructurados de afiliado (AliExpress/Shopee): misma compuerta
+    # fail-closed que ML; sin feed/plantilla en env no entra nada.
+    if len(ofertas) < MAX_CANDIDATAS:
+        cands_feed, stats_feed = buscar_candidatos_feed(limite=MAX_CANDIDATAS - len(ofertas))
+        for k, v in stats_feed.items():
+            stats[k] += v
+        for cand in cands_feed:
+            clave = f"{cand['tienda']}:{cand['guid']}"
+            if cand['guid'] in publicados or clave in vistos_dedup:
+                stats['feed_duplicado'] += 1
+                continue
+            vistos_dedup.add(clave)
+            ofertas.append(cand)
     resumen_stats = ", ".join(f"{k}={v}" for k, v in sorted(stats.items()))
     print(f"Resumen RSS: {resumen_stats or 'sin elementos'}")
 

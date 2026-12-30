@@ -23,7 +23,7 @@ TIENDAS = {
         "nombre": "AliExpress",
         "dominios": ("aliexpress.com", "aliexpress.us", "s.click.aliexpress.com"),
         "claves_texto": ("aliexpress", "ali express"),
-        "afiliado": "pendiente_enlace",  # Portals aprobada; falta enlace por producto
+        "afiliado": "pendiente_enlace",  # Admitad activo; plantilla en env
         "patron_producto": r"/item/\d+\.html",
         "env_plantilla": "ALIEXPRESS_AFFILIATE_TEMPLATE",  # debe contener {url}
     },
@@ -42,7 +42,7 @@ TIENDAS = {
         "nombre": "Coppel",
         "dominios": ("coppel.com",),
         "claves_texto": ("coppel",),
-        "afiliado": "pendiente_enlace",  # Admitad en verificación
+        "afiliado": "sin_afiliado",  # Admitad rechazó Coppel MX 2026-12-30
         "patron_producto": r"/p/[^/?#]+",
         "env_plantilla": "ADMITAD_DEEPLINK_COPPEL",
     },
@@ -50,7 +50,7 @@ TIENDAS = {
         "nombre": "SHEIN México",
         "dominios": ("shein.com.mx", "shein.com"),
         "claves_texto": ("shein",),
-        "afiliado": "pendiente_enlace",  # Admitad en verificación
+        "afiliado": "sin_afiliado",  # sin afiliado confirmado; no publicar
         "patron_producto": r"-p-\d+\.html",
         "env_plantilla": "ADMITAD_DEEPLINK_SHEIN",
     },
@@ -58,7 +58,7 @@ TIENDAS = {
         "nombre": "Shopee México",
         "dominios": ("shopee.com.mx", "shopee.mx"),
         "claves_texto": ("shopee",),
-        "afiliado": "pendiente_enlace",  # Admitad en verificación
+        "afiliado": "pendiente_enlace",  # Admitad aprobado; falta plantilla en env
         "patron_producto": r"-i\.\d+\.\d+",
         "env_plantilla": "ADMITAD_DEEPLINK_SHOPEE",
     },
