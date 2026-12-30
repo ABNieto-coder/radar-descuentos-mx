@@ -113,9 +113,10 @@ def candidatos_desde_registros(tienda, registros, env=None, limite=30):
                 if es_url_producto_tienda(tienda, url):
                     break
         if tienda == "aliexpress" and not es_url_producto_tienda(tienda, url):
-            ident_feed = str(_campo(reg, _CAMPOS["id"])).strip()
-            if ident_feed.isdigit():
-                url = "https://www.aliexpress.com/item/" + ident_feed + ".html"
+            ident_feed = str(_campo(reg, _CAMPOS["id"])).strip() + " " + url
+            hallado = re.search(r"(\d{12,})", ident_feed)
+            if hallado:
+                url = "https://www.aliexpress.com/item/" + hallado.group(1) + ".html"
         precio = _numero(_campo(reg, _CAMPOS["precio"]))
         anterior = _numero(_campo(reg, _CAMPOS["precio_anterior"]))
         moneda = str(_campo(reg, _CAMPOS["moneda"])).upper()
