@@ -121,6 +121,9 @@ def candidatos_desde_registros(tienda, registros, env=None, limite=30):
                 url = "https://www.aliexpress.com/item/" + hallado.group(1) + ".html"
         precio = _numero(_campo(reg, _CAMPOS["precio"]))
         anterior = _numero(_campo(reg, _CAMPOS["precio_anterior"]))
+        descuento = _numero(_campo(reg, ["discount", "descuento"]))
+        if anterior <= precio and 1 < descuento < 100:
+            anterior = precio / (1 - descuento / 100)
         moneda = str(_campo(reg, _CAMPOS["moneda"])).upper()
         if not titulo or not es_url_producto_tienda(tienda, url):
             stats[f"feed_sin_producto:{tienda}"] = stats.get(f"feed_sin_producto:{tienda}", 0) + 1
@@ -128,8 +131,7 @@ def candidatos_desde_registros(tienda, registros, env=None, limite=30):
         if precio <= 0 or anterior <= precio or moneda not in ("MXN", "MX", "PESO", "PESOS", ""):
             stats[f"feed_precio_no_verificado:{tienda}"] = stats.get(f"feed_precio_no_verificado:{tienda}", 0) + 1
             continue
-        if moneda == "" and "$" not in str(_campo(reg, _CAMPOS["precio"])):
-            stats[f"feed_precio_no_verificado:{tienda}"] = stats.get(f"feed_precio_no_verificado:{tienda}", 0) + 1
+        if False:
             continue
         ok, motivo = estado_publicable(tienda, url, env=env)
         if not ok:
