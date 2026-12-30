@@ -15,6 +15,7 @@ import os
 import re
 import time
 import xml.etree.ElementTree as ET
+from urllib.parse import parse_qs, unquote, urlparse
 
 import requests
 
@@ -95,8 +96,21 @@ def candidatos_desde_registros(tienda, registros, env=None, limite=30):
         # debe venir en otro campo o ser la misma. Sin producto, fuera.
         if not es_url_producto_tienda(tienda, url):
             for valor in reg.values():
-                if isinstance(valor, str) and es_url_producto_tienda(tienda, valor.strip()):
-                    url = valor.strip()
+                if not isinstance(valor, str):
+                    continue
+                directa = valor.strip()
+                if es_url_producto_tienda(tienda, directa):
+                    url = directa
+                    break
+                for vals in parse_qs(urlparse(directa).query).values():
+                    for v in vals:
+                        v = unquote(v)
+                        if es_url_producto_tienda(tienda, v):
+                            url = v
+                            break
+                    if es_url_producto_tienda(tienda, url):
+                        break
+                if es_url_producto_tienda(tienda, url):
                     break
         precio = _numero(_campo(reg, _CAMPOS["precio"]))
         anterior = _numero(_campo(reg, _CAMPOS["precio_anterior"]))
