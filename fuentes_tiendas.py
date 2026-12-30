@@ -172,10 +172,10 @@ def buscar_candidatos_feed(env=None, limite=30, get=None):
             continue
         try:
             inicio = time.monotonic()
-            resp = get(url_feed, timeout=(10, 20), stream=True, headers={"User-Agent": "RadarDescuentosMX/1.0"})
+            resp = get(url_feed, timeout=(10, 60), stream=True, headers={"User-Agent": "RadarDescuentosMX/1.0"})
             resp.raise_for_status()
             partes, total, parcial = [], 0, False
-            for trozo in resp.iter_content(chunk_size=65536):
+            for trozo in resp.iter_content(chunk_size=8192):
                 if not trozo:
                     continue
                 partes.append(trozo)
