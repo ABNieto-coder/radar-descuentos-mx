@@ -119,7 +119,8 @@ def candidatos_desde_registros(tienda, registros, env=None, limite=30):
             ident_feed = str(_campo(reg, _CAMPOS["id"])).strip() + " " + url
             hallado = re.search(r"(\d{12,})", ident_feed)
             if hallado:
-                url = "https://www.aliexpress.com/item/" + hallado.group(1) + ".html"
+                slug = re.sub(r"[^a-z0-9]+", "-", titulo.lower()).strip("-")[:80].strip("-")
+                url = "https://www.aliexpress.com/item/" + (slug + "-" if slug else "") + hallado.group(1) + ".html"
         precio = _numero(_campo(reg, _CAMPOS["precio"]))
         anterior = _numero(_campo(reg, _CAMPOS["precio_anterior"]))
         descuento = _numero(_campo(reg, ["discount", "descuento"]))
