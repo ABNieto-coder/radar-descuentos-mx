@@ -82,7 +82,9 @@ def parsear_feed(contenido, content_type=""):
         return _registros_xml(contenido if isinstance(contenido, bytes) else texto.encode())
     if limpio.startswith(("[", "{")):
         return _registros_json(texto)
-    return list(csv.DictReader(io.StringIO(texto)))
+    cabecera = texto.splitlines()[0] if texto.splitlines() else ""
+    delimitador = ";" if cabecera.count(";") >= 2 else ","
+    return list(csv.DictReader(io.StringIO(texto), delimiter=delimitador))
 
 
 def candidatos_desde_registros(tienda, registros, env=None, limite=30):
