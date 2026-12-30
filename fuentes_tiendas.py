@@ -13,6 +13,7 @@ import io
 import json
 import os
 import re
+import time
 import xml.etree.ElementTree as ET
 
 import requests
@@ -145,9 +146,24 @@ def buscar_candidatos_feed(env=None, limite=30, get=None):
             stats[f"feed_no_configurado:{tienda}"] = 1
             continue
         try:
-            resp = get(url_feed, timeout=20, headers={"User-Agent": "RadarDescuentosMX/1.0"})
+            inicio = time.monotonic()
+            resp = get(url_feed, timeout=(10, 20), stream=True, headers={"User-Agent": "RadarDescuentosMX/1.0"})
             resp.raise_for_status()
-            registros = parsear_feed(resp.content, resp.headers.get("content-type", ""))
+            partes, total, parcial = [], 0, False
+            for trozo in resp.iter_content(chunk_size=65536):
+                if not trozo:
+                    continue
+                partes.append(trozo)
+                total += len(trozo)
+                if total >= 3000000 or time.monotonic() - inicio >= 45:
+                    parcial = True
+                    break
+            resp.close()
+            contenido = b"".join(partes)
+            if parcial and b"\n" in contenido:
+                contenido = contenido.rsplit(b"\n", 1)[0]
+                stats[f"feed_parcial:{tienda}"] = total
+            registros = parsear_feed(contenido, resp.headers.get("content-type", ""))[:4000]
         except Exception as e:
             stats[f"feed_error:{tienda}:{type(e).__name__}"] = 1
             continue
