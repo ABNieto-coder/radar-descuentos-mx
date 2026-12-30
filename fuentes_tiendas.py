@@ -125,8 +125,11 @@ def candidatos_desde_registros(tienda, registros, env=None, limite=30):
         if anterior <= precio and 1 < descuento < 100:
             anterior = precio / (1 - descuento / 100)
         moneda = str(_campo(reg, _CAMPOS["moneda"])).upper()
-        if f"feed_muestra:{tienda}" not in stats:
-            stats[f"feed_muestra:{tienda}"] = str((precio, anterior, descuento, moneda))
+        if f"feed_muestra_precio:{tienda}" not in stats:
+            stats[f"feed_muestra_precio:{tienda}"] = precio
+            stats[f"feed_muestra_anterior:{tienda}"] = anterior
+            stats[f"feed_muestra_descuento:{tienda}"] = descuento
+            stats[f"feed_muestra_moneda_mxn:{tienda}"] = 1 if moneda == "MXN" else 0
         if not titulo or not es_url_producto_tienda(tienda, url):
             stats[f"feed_sin_producto:{tienda}"] = stats.get(f"feed_sin_producto:{tienda}", 0) + 1
             continue
