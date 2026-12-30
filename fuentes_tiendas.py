@@ -195,6 +195,6 @@ def buscar_candidatos_feed(env=None, limite=30, get=None):
         cands, st = candidatos_desde_registros(tienda, registros, env=env, limite=limite - len(todos))
         todos.extend(cands)
         for k, v in st.items():
-            stats[k] = stats.get(k, 0) + v
+            stats[k] = v if isinstance(v, str) else stats.get(k, 0) + v
         stats[f"feed_candidatos:{tienda}"] = len(cands)
     return todos, stats
