@@ -18,6 +18,7 @@ import xml.etree.ElementTree as ET
 from urllib.parse import parse_qs, unquote, urlparse
 
 import requests
+_TIPO_USD_MXN = 0.0
 
 from tiendas_radar import enlace_afiliado, es_url_producto_tienda, estado_publicable
 
@@ -125,6 +126,15 @@ def candidatos_desde_registros(tienda, registros, env=None, limite=30):
         if anterior <= precio and 1 < descuento < 100:
             anterior = precio / (1 - descuento / 100)
         moneda = str(_campo(reg, _CAMPOS["moneda"])).upper()
+        if moneda == "USD":
+            global _TIPO_USD_MXN
+            if not _TIPO_USD_MXN:
+                try:
+                    _TIPO_USD_MXN = float(requests.get("https://api.frankfurter.app/latest?from=USD&to=MXN", timeout=10).json()["rates"]["MXN"])
+                except Exception:
+                    _TIPO_USD_MXN = 0.0
+            if _TIPO_USD_MXN:
+                precio, anterior, moneda = precio * _TIPO_USD_MXN, anterior * _TIPO_USD_MXN, "MXN"
         if f"feed_muestra_precio:{tienda}" not in stats:
             stats[f"feed_muestra_precio:{tienda}"] = precio
             stats[f"feed_muestra_anterior:{tienda}"] = anterior
