@@ -24,7 +24,7 @@ TIENDAS = {
         "dominios": ("aliexpress.com", "aliexpress.us", "s.click.aliexpress.com"),
         "claves_texto": ("aliexpress", "ali express"),
         "afiliado": "pendiente_enlace",  # Admitad activo; plantilla en env
-        "patron_producto": r"/item/\d+\.html",
+        "patron_producto": r"/item/(?:[^/]*-)?\d+\.html",
         "env_plantilla": "ALIEXPRESS_AFFILIATE_TEMPLATE",  # debe contener {url}
     },
     "temu": {
