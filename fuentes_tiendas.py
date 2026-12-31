@@ -12,6 +12,7 @@ import csv
 import io
 import json
 import os
+import random
 import re
 import time
 import xml.etree.ElementTree as ET
@@ -203,6 +204,7 @@ def buscar_candidatos_feed(env=None, limite=30, get=None):
                 contenido = contenido.rsplit(b"\n", 1)[0]
                 stats[f"feed_parcial:{tienda}"] = total
             registros = parsear_feed(contenido, resp.headers.get("content-type", ""))[:4000]
+            random.Random(int(time.time() // 3600)).shuffle(registros)
         except Exception as e:
             stats[f"feed_error:{tienda}:{type(e).__name__}"] = 1
             continue
