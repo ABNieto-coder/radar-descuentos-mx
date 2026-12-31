@@ -687,7 +687,7 @@ def blindar_datos_oferta(oferta: dict) -> dict:
     if _oferta_tiene_desajuste_cupon_url(oferta.get("titulo") or "", oferta.get("url") or ""):
         oferta["descartar"] = "el título de cupón/promo no coincide con la ruta del producto"
         return oferta
-    if not _titulo_coincide_url(oferta.get("titulo") or "", oferta.get("url") or ""):
+    if not str(oferta.get("origen") or "").startswith("feed-") and not _titulo_coincide_url(oferta.get("titulo") or "", oferta.get("url_cruda") or oferta.get("url") or ""):
         oferta["descartar"] = "el título no coincide con la ruta del producto"
         return oferta
 
@@ -704,7 +704,7 @@ def blindar_datos_oferta(oferta: dict) -> dict:
     if _es_titulo_cupon(oferta.get("titulo") or ""):
         oferta["descartar"] = "título de cupón/bonificación tras enriquecer"
         return oferta
-    if not _titulo_coincide_url(oferta.get("titulo") or "", oferta.get("url") or ""):
+    if not str(oferta.get("origen") or "").startswith("feed-") and not _titulo_coincide_url(oferta.get("titulo") or "", oferta.get("url_cruda") or oferta.get("url") or ""):
         oferta["descartar"] = "el título enriquecido no coincide con la ruta del producto"
         return oferta
     if oferta.get("precio_fuente") not in FUENTES_PRECIO_VALIDAS:
